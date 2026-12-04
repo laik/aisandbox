@@ -1,3 +1,7 @@
+> 本文是**内置 vault 驱动**（OpenShell 把值写进 Vault）的早期笔记，依赖当时自建的镜像。
+> 现在集群跑官方 0.1.12-pre.2，**只读引用现成 Vault** 的做法（外部凭据驱动）见 README **§15**，
+> 装配与逐条输出见 `poc/credential-bridge/`。
+
 # 0. 连接 gateway(保持运行)
 kubectl -n openshell port-forward pod/openshell-0 18443:8080 &
 

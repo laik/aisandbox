@@ -5,7 +5,9 @@
 > 内核层记录进程与连接。
 
 本文是**结论的唯一出处**：POC-01..11、SEC-01..14 的判定，第三轮 POC3 的 K/G/C/N 用例（§12），
-结构性结论、对 POC2/POC3 设计文档的修订建议、离生产还差什么、以及**手工复验清单**（第 7、12.7 节，可直接粘贴命令）。英文版见 [`README.en.md`](README.en.md)。
+结构性结论、对 POC2/POC3 设计文档的修订建议、离生产还差什么、以及**手工复验清单**（第 7、12.7、15.4 节，可直接粘贴命令）。
+第六轮（2026-12-04，不改 OpenShell 源码接现成 Vault）见 **§15**，逐条原始输出在
+[`poc/credential-bridge/verify-0.1.11-credential-bridge.md`](poc/credential-bridge/verify-0.1.11-credential-bridge.md)。英文版见 [`README.en.md`](README.en.md)。
 设计原文见 [`POC2.md`](POC2.md)（第二轮）与 [`POC3.md`](POC3.md)（第三轮，统一权限体系，结论在 **§12**）；
 逐条**原始输出**（报错原文、日志行）见 [`poc/docs/POC2-CONCLUSIONS.md`](poc/docs/POC2-CONCLUSIONS.md)。
 
@@ -722,7 +724,11 @@ poc/
 - **第四轮（2026-11-11，POC4）**：Gateway 从 StatefulSet + SQLite 改为 Deployment + 外部 PostgreSQL；
   两个独立 Helm release（p4a/p4b）共用一套 PG，同 release 2 副本 HA。脚本 `openshell4/`，结论见 **§13**。
   它不改 POC2/POC3 的 Gateway。
-- **当前有效结论**：第二轮的组件结论 + 第三轮的身份/权限与网络隔离更正 + **第四轮的存储形态（§13）**。
+- **第六轮（2026-12-04，POC6）**：不改 OpenShell 源码，用**外部凭据驱动**把现成 Vault 只读接进来。
+  官方 0.1.11 / 0.1.12-pre.2 上的判定、结构性结论（Vault 轮换为什么不会自动到沙箱）、八个坑与手工复验见 **§15**，
+  原始输出与装配文件在 `poc/credential-bridge/`。本轮把集群从自建镜像升到官方 0.1.11 再到 0.1.12-pre.2，不改动 POC5 的租户结构。
+- **当前有效结论**：第二轮的组件结论 + 第三轮的身份/权限与网络隔离更正 + **第四轮的存储形态（§13）** + 第五轮的多租户边界（§14）
+  + **第六轮的外部凭据驱动边界（§15）**。
 ## 12. POC3（第三轮，2026-11-10）：一套权限体系统管 Kubernetes 与 OpenShell
 
 > 设计原文见 [`POC3.md`](POC3.md)。整张矩阵由 `poc/phases/14-identity-federation.sh` 一条命令跑完，
@@ -1544,3 +1550,111 @@ Gateway 的 OIDC 配置一个字节都没改，OpenShell 的角色一个都没�
 | 4 | 每轮重签 issuer CA/证书，运行中的 nginx 不重读 | nginx 侧 `upstream SSL certificate verify error: (7:certificate signature failure)`，Gateway 侧只报 `OIDC discovery request failed` |
 | 5 | ConfigMap 用 delete+create 更新，运行中的 Pod 就不再同步这个挂载 | Keycloak import 的还是上一版 `realm.json`，看着像“realm 改了不生效/新用户 user_not_found”；改成 `create --dry-run=client -o yaml \| kubectl apply -f -` 原地更新，并断言 Pod 里挂的文件哈希等于本地 |
 | 6 | Keycloak 的 realm JSON 不是所有字段都吃 `--import-realm` | `defaultRoles` 无效（还会让 import 停在 roles 中段）、组的 `subGroups` 不会被创建；新用户缺 `email`/`requiredActions` 时密码授权报 `invalid_grant: Account is not fully set up`（不像密码错） |
+
+---
+
+## 15. POC6（第六轮，2026-12-04）：不改 OpenShell 源码，把现成 Vault 只读接进来
+
+**环境**：`k8s-221` 真机两节点（vm01=192.168.5.221 / vm02=192.168.5.222，K8s v1.37.2）；构建机 192.168.5.190（无 Go，靠 Dockerfile 里的 golang:1.26 构 CGO SQLite）；
+Vault 是 `vault-demo` 里的 `-dev` 实例，前面套 nginx 做 TLS 前置（`vault-prefix:8443`，证书 SAN 见 15.3 坑 5）。
+**被测**：`openshell-credential-bridge` 0.3.1（commit `79235ba`），外部 Credential Driver，gRPC over UDS，第三方实现，不改 OpenShell。
+**版本**：官方 chart + 镜像 `0.1.11`，复测用 `0.1.12-pre.2`。逐条原始输出与装配文件见 [`poc/credential-bridge/verify-0.1.11-credential-bridge.md`](poc/credential-bridge/verify-0.1.11-credential-bridge.md)。
+
+### 15.0 一句话结论
+
+官方 OpenShell（0.1.11 与 0.1.12-pre.2 都一样）**没有**"只读引用外部密钥管理器"的能力——`vault://…` 对它只是一段普通字符串；
+把这件事做出来的正确位置是**外部凭据驱动**：OpenShell 里只存"值在 Vault 的哪里"，出站在 Supervisor 侧换成真值。
+沙箱永远拿不到明文。而 **Vault 侧自己轮换不会自动到达运行中的沙箱**——这是本轮最有价值的结构性结论（15.2）。
+
+### 15.1 判定
+
+| 判定 | 内容 | 依据（原始输出在 15.4 的复验命令里） |
+|---|---|---|
+| ✅ | 官方镜像 + 外部驱动 = 沙箱能用上 Vault 里已有的 KV v2 值 | 沙箱内 `AUTH=[Bearer new-v1]`；驱动日志同一时刻 `ResolveCredentials code=OK cache_miss=1` |
+| ✅ | 引用只存位置，不搬值 | `provider create` 时驱动只有一条 `StoreCredential`，**没有**任何 Vault read；`provider delete` 后 `vault kv get` 仍返回原值 |
+| ✅ | 两道门各自生效：驱动白名单 + Vault ACL | 白名单外：创建即 `Vault reference is outside allowed prefixes`；缺 path/key：`ResolveCredentials NotFound` + `vault ... reason=not_found status=404`，就绪等待失败 |
+| ✅ | 失败是 fail-closed，不给空值糊弄 | 上一行的 `NotFound`；以及驱动 socket 不存在时网关直接不起：`failed to connect to credential driver 'credential-bridge' socket ...` |
+| ✅ | 托管凭据（沙箱 SSH host key 等）能落外部驱动自己的存储 | 沙箱正常创建 + 驱动日志有 `StoreCredential`；前提是驱动配置里 `allowManaged: true`（否则整个租户跑不起来） |
+| ⚠️ | Vault 单方面轮换 → 运行中的沙箱 | **不会自动跟上**：改值后 6 分钟、每 30s 一次请求全是旧值，期间驱动只被调用 2 次（都在建沙箱时）。要 `provider update` 才生效（实测下一进程即 `new-v2`） |
+| ❌ | 官方 0.1.12-pre.2 里有只读引用 | 没有：`config_file.rs` 里查不到 `vault_reference` / `reference_path_allowlist` / vault 驱动 `read_only`（`credential_drivers`、`transport`、`socket_path` 都在） |
+| ❌ | 未验证 | `stable_placeholder` 的实际效果；配了 refresh/token grant 的凭据在"引用型驱动"下的轮换（要假 token 端点）；SQLite+KEK 备份恢复；多副本；驱动的 `/metrics` |
+
+### 15.2 结构性结论：能不能自动跟上，取决于这个凭据在 OpenShell 里是什么
+
+- **取值那一刻读到的一定是 Vault 当前值**（把驱动自己的缓存关掉后，每次调用都真读）。这一点上 0.1.11 与 0.1.12-pre.2 一致。
+- **但什么时候会被叫去取值**是另一回事：Supervisor 每十几秒问一次 Gateway"有没有变化"，Gateway 只比对一个由
+  **provider 记录 + 绑定关系**算出的指纹（`provider_env_revision`，`crates/openshell-server/src/grpc/policy.rs`）。
+  没变化就把上一次的解析结果原样返回。**外部存储的内容不在这个指纹里** → 只改 Vault 永远不算变化。
+- 所以要让 Vault 轮换自动生效，只有两条正路：
+  1. **让世代变化**：`provider update`（或任何 provider 写入）。做成"定时读 Vault，变了就 update"的外部更新器就是自动化方案；
+     profile 里再开 `stable_placeholder: true`，连沙箱里的占位符都不用换（本轮未测该开关本身）。
+  2. **让凭据走"现铸"路径**：配了 OAuth refresh / token grant 的凭据，Gateway 是在**每次铸造短时 token 时**才去存储取刷新材料
+     （官方文档原话：*Secret material is resolved from the active credential driver only while the gateway mints a new short-lived token*）。
+     这条路上 Vault 里的材料轮换会在下一次铸造自动生效——即自建 `vault_reference`（把 Vault 做成 workspace secret 的只读解析器）走的路。
+- **推论（对平台设计的直接影响）**：接外部密钥管理器时，别默认"外部一改，沙箱就跟上"。要么显式设计一个更新器把变化推成
+  provider 世代变更，要么把需要轮换的凭据配成会铸造的短时凭据。否则现场只会看到"改了 Vault 没反应"，而且没有任何报错。
+
+### 15.3 本轮踩的坑（按踩一次的代价排序）
+
+| # | 坑 | 现象原文 | 结论 |
+|---|---|---|---|
+| 1 | 换 credential driver 后旧句柄不可解析，provider 连删都删不掉 | Supervisor：`provider credential_handles['VAULTPROBE_TOKEN'] references credential driver 'vault' that is not enabled`；`provider delete corp-ref` 失败 | 印证 §14.2 第 5 条的另一半：**换存储之前先把受影响的凭据删掉**；旧驱动要么保留到清完，要么临时再开 |
+| 2 | 自建分支的 TOML 键在官方版本会让网关起不来 | 现网原有 `[openshell.gateway.vault_reference]`、vault 驱动 `read_only`、`reference_path_allowlist` | 官方没有这些字段。升级前必须删；用 `helm template` 把新旧 `gateway.toml` 逐行比对是最省事的办法 |
+| 3 | 外部驱动没就绪，网关不启动也不回退 | `transport error: failed to connect to credential driver 'credential-bridge' socket '/run/openshell/credential-bridge.sock'` | 行为是对的（宁可不开工），但它**必须与网关同 Pod**，升级顺序上要预留这一步 |
+| 4 | socket 目录权限：不是挂上就能用 | 驱动报 `socket directory must be private to gateway and driver`（源码要求目录无 other 位），并且驱动把 socket 设成 `0660` | 需要一个 root initContainer 把目录设成 `65532:1000 2770`（setgid）：驱动 uid 65532、网关 uid/fsGroup 1000，靠组继承才连得上 |
+| 5 | Vault 地址的主机名必须在证书 SAN 里；且驱动不接受带 path 的地址 | `{"operation":"auth","reason":"tls_hostname_mismatch"}` | SAN 只有 `vault-prefix.vault-demo.svc`，写成 `.svc.cluster.local` 就失败。`vault.address` 校验拒绝 path/query → **企业版那种 `/v1/<prefix>/` API 前缀写法在这里用不了** |
+| 6 | OIDC 角色门槛填上后，mTLS 身份会被挡在门外 | `role 'os-user' required` | 现网把 `user_role`/`admin_role` 置空（mTLS 客户端没有 OIDC 角色）。port values 时不要顺手填 |
+| 7 | StatefulSet 在 Pod CrashLoopBackOff 时不会自动滚到新修订 | `kubectl patch` 成功但 Pod 仍是旧 revision（`currentRevision != updateRevision`） | 删 Pod 强制滚。每次改完要断言 `initContainers` 名字，别只看 helm 的 `STATUS: deployed` |
+| 8 | helm 升级不保证保留手工 sidecar 补丁 | 升 0.1.12-pre.2 时 `patch` 报 `no change`（这次保住了），但 0.1.11 那次是必需的 | 插件不在 chart 里，属于手工扩展。升级流程里必须有一步"检查并补补丁" |
+
+### 15.4 手工复验（每条对应上面一个判定，单条命令，无脚本）
+
+```bash
+# 前置：连网关（保持运行）
+kubectl --context k8s-221 -n openshell port-forward pod/openshell-0 18443:8080
+
+# 1) 官方没有只读引用（源码级）
+git grep -c "vault_reference" v0.1.12-pre.2 -- crates/openshell-server/src/config_file.rs
+
+# 2) 外部驱动在跑、网关已选它
+kubectl -n openshell get pod openshell-0 -o 'jsonpath={.status.containerStatuses[?(@.name=="openshell-gateway")].ready} {.spec.initContainers[*].name}'
+kubectl -n openshell get cm openshell-config -o 'jsonpath={.data.gateway\.toml}' | grep credential_drivers
+
+# 3) 引用 → 真值（✅ 引用只存位置 / ✅ 沙箱只有占位符）
+openshell --gateway k8s-221 --workspace tenant-b-runtime provider create --name bridge-ref --type bridgeprobe \
+  --credential 'BRIDGE_TOKEN=hcv:secret/data/myapp/token#value'
+kubectl -n openshell logs openshell-0 -c credential-bridge | grep '"rpc":"StoreCredential"'   # 此处不应出现 Vault read
+openshell --gateway k8s-221 --workspace tenant-b-runtime sandbox create --name new-test --provider bridge-ref \
+  --policy poc/credential-bridge/bridge-policy.yaml --from nvcr.io/nvidia/base/ubuntu:24.04 --no-tty --detach -- sleep 900
+openshell --gateway k8s-221 --workspace tenant-b-runtime sandbox exec new-test --no-tty -- sh -c \
+  'echo "ENV=${BRIDGE_TOKEN}"; wget -qO- --header="Authorization: Bearer ${BRIDGE_TOKEN}" http://vault-echo.openshell.svc.cluster.local/'
+
+# 4) ⚠️ 轮换不会自动到（改 Vault 后盯 6 分钟，再看驱动只被调了几次）
+kubectl -n vault-demo exec deploy/vault -- sh -c \
+  'VAULT_TOKEN=root VAULT_ADDR=http://127.0.0.1:8200 vault kv put secret/myapp/token value=rotated-v3'
+openshell --gateway k8s-221 --workspace tenant-b-runtime sandbox exec new-test --no-tty -- sh -c \
+  'wget -qO- --header="Authorization: Bearer ${BRIDGE_TOKEN}" http://vault-echo.openshell.svc.cluster.local/'
+kubectl -n openshell logs openshell-0 -c credential-bridge | grep -c '"rpc":"ResolveCredentials"'
+
+# 5) 推成世代变更才会生效（⚠️ → 新值）
+openshell --gateway k8s-221 --workspace tenant-b-runtime provider update bridge-ref \
+  --credential 'BRIDGE_TOKEN=hcv:secret/data/myapp/token#value' --wait --timeout 60
+
+# 6) 白名单外 / 缺 key（✅ 两道门与 fail-closed）
+openshell --gateway k8s-221 --workspace tenant-b-runtime provider create --name bridge-out --type bridgeprobe \
+  --credential 'BRIDGE_TOKEN=hcv:secret/data/other/secret#value'
+kubectl -n openshell logs openshell-0 -c credential-bridge | grep -E 'outside allowed prefixes|"code":"NotFound"'
+
+# 7) 删除不动外部数据（✅）
+kubectl -n vault-demo exec deploy/vault -- sh -c \
+  'VAULT_TOKEN=root VAULT_ADDR=http://127.0.0.1:8200 vault kv get -field=value secret/myapp/token'
+```
+
+### 15.5 本轮结束时集群停在哪儿
+
+- 集群跑 **0.1.12-pre.2**（chart + gateway/supervisor 镜像）+ 外部驱动，Pod `2/2 Running`。装配文件全在 `poc/credential-bridge/`
+  （两个 values：干净版 / 带驱动版；驱动配置；Pod 补丁；建盘；初始化；profile 与策略）。
+- **0.1.11 的一切留在本地可回退**：`poc/credential-bridge/snapshot/20261204T115701Z/`（当时的 values、STS、`gateway.toml`）和
+  `poc/credential-bridge/snapshot/gateway-db-0.1.11-backup.tgz`（网关 DB 含 WAL）。只换镜像回退不保证能读旧数据，
+  真回退要把 tgz 解回 `openshell-data-openshell-0`，等于回到备份那一刻。
+- 残留：`corp-ref`（tenant-b）、`vaultprobe`（default）、`dburl`（tenant-a）三个 provider 的句柄属于已关闭的旧驱动，删不掉——就是 15.3 坑 1。
