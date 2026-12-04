@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: db-backup
+  namespace: openshell
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    kubernetes.io/hostname: vm02
+  containers:
+    - name: backup
+      image: 192.168.5.221:5000/openshell-credential-bridge:0.3.1
+      imagePullPolicy: IfNotPresent
+      # 网关的 DB 文件属 uid 1000 且 0600，备份容器要以 root 读
+      securityContext:
+        runAsUser: 0
+      command: ["/bin/sh", "-c", "cd /data && tar czf /data/gateway-db-backup.tgz openshell.db openshell.db-wal openshell.db-shm; ls -l /data; sleep 300"]
+      volumeMounts:
+        - {name: openshell-data, mountPath: /data}
+  volumes:
+    - name: openshell-data
+      persistentVolumeClaim:
+        claimName: openshell-data-openshell-0

@@ -362,7 +362,8 @@ helm upgrade openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1
 kubectl -n openshell delete pod openshell-0
 ```
 
-- 一个要记住的点：插件不在 chart 里。**每次升级之后都要重新执行一次** `kubectl -n openshell patch statefulset openshell --patch-file bridge-sidecar-patch.yaml`。
+- 一个要记住的点：插件不在 chart 里。升级后要确认它还在：`kubectl -n openshell get sts openshell -o 'jsonpath={.spec.template.spec.initContainers[*].name}'`
+  如果少了就重新打 `bridge-sidecar-patch.yaml`。（12 月 4 日那次升 0.1.12-pre.2 时补丁没被冲掉，但不能指望每次都这样。）
 
 ## 没做的事 / 要注意的事
 
@@ -373,3 +374,102 @@ kubectl -n openshell delete pod openshell-0
 - 那 32 字节的钥匙在 `~/secrets/openshell-bridge-kek.bin`，**没进 git**。它和那块盘要分开备份，两个都丢就等于所有托管密钥作废。
 - 用到的文件都在这个目录里：两个 values（干净版 / 带插件版）、插件配置、Pod 补丁、建盘、初始化、
   测试用的 profile 和网络策略、以及升级前的状态备份 `snapshot/`。
+
+---
+
+# 补测（同一天下午）：升到最新版 0.1.12-pre.2 再跑一遍，顺便把“Vault 刷新能不能做”说清
+
+## 先把“刷新（rotation）”这件事说明白
+
+前面那句“Vault 里改了值，正在跑的沙箱不会自动换”，**不是**说刷新做不了。要分两件事看：
+
+- **去取的那一刻，拿到的一定是 Vault 当前的值。** 实测：把插件自己的缓存关掉后，它每次被调用都真的去读 Vault。
+- **什么时候才会被叫去取**：只在“这个沙箱该用哪一份凭据”发生变化时——新建沙箱、挂载 provider、任何一次 provider 写入。
+  只改 Vault 不算“变化”。
+
+这次我盯得更久：改完 Vault 后连续 6 分钟、每 30 秒请求一次，全是旧值；这 6 分钟里插件只被调用过 2 次，
+而那 2 次都发生在建沙箱的时刻。
+
+机制（源码里能看到）：supervisor 确实每十几秒问一次网关“有没有变化”，但网关只比对一个由 **provider 记录和
+绑定关系**算出来的指纹（`provider_env_revision`），没变就把上一次的解析结果原样发回去。Vault 里的内容不在这个指纹里。
+
+**要让 Vault 的轮换自动到达沙箱，两条正路：**
+
+1. **让 OpenShell 认为“凭据换了一版”** —— 就是那条 `provider update`（实测执行完，下一个进程拿到的就是新值）。
+   把它做成一个小外部更新器：定时读 Vault，发现值变了就跑一次 update，这就是自动化做法。
+   再在 profile 里打开 `stable_placeholder: true`，连沙箱里的占位符都不用换，长驻进程无感。（stable_placeholder 本身这次没测。）
+2. **让密钥走“现铸”的路。** 凭据如果配了 OAuth refresh 或 token grant，网关是在**每次铸造短时 token 时**才去存储里取刷新材料
+   （官方文档原话：Secret material is resolved from the active credential driver only while the gateway mints a new short-lived token）。
+   这条路上 Vault 里的材料轮换会在下一次铸造自动生效。我自己那个 `vault_reference` 分支（#6125）就是把 Vault 做成
+   workspace secret 的只读解析器，走的正是这条路。（完整 OAuth 链路这次没搭，需要一个假 token 端点。）
+
+一句话：**能不能自动跟上，取决于这个凭据在 OpenShell 里是“静态值”还是“会去铸造的东西”。**
+
+## 升级怎么做（values 一个字没改）
+
+版本是由命令行 `--version` 决定的，两个 values 文件跟版本无关，可以直接复用。
+
+### 25. 升级前把网关的数据库搬到本地（想退回 0.1.11 时用）
+
+```bash
+kubectl apply -f db-backup.yaml
+kubectl -n openshell cp openshell/db-backup:/data/gateway-db-backup.tgz snapshot/gateway-db-0.1.11-backup.tgz
+kubectl -n openshell delete pod db-backup
+```
+
+`db-backup.yaml` 用的是插件那个镜像当工具箱（它带 shell 和 tar），挂上网关的数据盘把 `openshell.db` 连 WAL 一起打包。
+注意备份容器要 `runAsUser: 0`，因为库文件是 uid 1000、权限 0600。
+
+### 26. 升到 0.1.12-pre.2
+
+```bash
+helm upgrade openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.12-pre.2 -n openshell -f values-official-0.1.11-bridge.yaml
+kubectl -n openshell patch statefulset openshell --patch-file bridge-sidecar-patch.yaml
+kubectl -n openshell delete pod openshell-0
+```
+
+几点实测：
+
+- 新 chart 的 values 跟 0.1.11 差别很小（只是把资源默认值挪走了），我那份 values 直接可用；
+- 这次插件的补丁**没有被升级冲掉**（`patch` 报 no change），但还是要按上面那条“检查 initContainers 名字”的办法确认一遍；
+- quay.io 下载慢（约 500KB/s），网关镜像起了 7 分钟才开始跑，这是我这边网络的问题，不是配置问题。
+
+### 27. 最新版仍然没有“只读引用”能力
+
+```bash
+git fetch --depth=1 upstream refs/tags/v0.1.12-pre.2:refs/tags/v0.1.12-pre.2
+for k in vault_reference reference_path_allowlist read_only credential_drivers; do git grep -c "$k" v0.1.12-pre.2 -- crates/openshell-server/src/config_file.rs; done
+```
+
+结果：`vault_reference` / `reference_path_allowlist` / `read_only` 都没有；`credential_drivers` 有。
+→ 到 0.1.12-pre.2 为止，“只读引用外部 Vault”还是只能靠插件。
+
+### 28. 复测（跟 0.1.11 完全一样）
+
+```bash
+kubectl -n vault-demo exec deploy/vault -- sh -c \
+  'VAULT_TOKEN=root VAULT_ADDR=http://127.0.0.1:8200 vault kv put secret/myapp/token value=new-v1'
+openshell --gateway k8s-221 --workspace tenant-b-runtime provider create --name bridge-ref --type bridgeprobe \
+  --credential 'BRIDGE_TOKEN=hcv:secret/data/myapp/token#value'
+openshell --gateway k8s-221 --workspace tenant-b-runtime sandbox create --name new-test --provider bridge-ref \
+  --policy bridge-policy.yaml --from nvcr.io/nvidia/base/ubuntu:24.04 --no-tty --detach -- sleep 900
+openshell --gateway k8s-221 --workspace tenant-b-runtime sandbox exec new-test --no-tty -- sh -c \
+  'wget -qO- --header="Authorization: Bearer ${BRIDGE_TOKEN}" http://vault-echo.openshell.svc.cluster.local/'
+```
+
+实测：
+
+| 步骤 | 0.1.11 | 0.1.12-pre.2 |
+| --- | --- | --- |
+| 建沙箱后请求 | `AUTH=[Bearer bridge-v1]`（真值） | `AUTH=[Bearer new-v1]`（真值） |
+| 只改 Vault，等 6 分钟 | 旧值，插件未被调用 | 旧值，6 分钟内插件只被调 2 次（都在建沙箱） |
+| `provider update` 后再请求 | 新值 | 新值（`AUTH=[Bearer new-v2]`） |
+| 沙箱里的环境变量 | 占位符 | 占位符 |
+
+## 现在集群停在哪儿
+
+- 集群跑的是 **0.1.12-pre.2**（chart + 网关/supervisor 镜像都是这个版本），插件照常工作，Pod `2/2 Running`。
+- **0.1.11 的一切都留在本地**：`snapshot/20261204T115701Z/`（当时的 values、STS、gateway.toml）和
+  `snapshot/gateway-db-0.1.11-backup.tgz`（数据库含 WAL）。
+- 真要退回 0.1.11：除了换回旧 chart/镜像，还要把那份 tgz 解回 `openshell-data-openshell-0` 这块盘——
+  新版本已经写过库，只换镜像不保证能读旧数据；解回备份等于回到备份那一刻。
