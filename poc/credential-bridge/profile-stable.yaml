@@ -1,0 +1,20 @@
+id: bridgeprobe-stable
+display_name: credential-bridge probe
+description: stable placeholder probe for rotation test
+category: other
+credentials:
+  - name: api_token
+    description: API token held in Vault, referenced read-only
+    env_vars: [BRIDGE_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    query_param: ""
+    stable_placeholder: true
+endpoints: []
+binaries: []
+inference_capable: false
+discovery:
+  credentials: [api_token]
+source: user
+scope: workspace

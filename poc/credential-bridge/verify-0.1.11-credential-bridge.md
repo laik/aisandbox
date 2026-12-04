@@ -405,6 +405,45 @@ kubectl -n openshell delete pod openshell-0
 
 一句话：**能不能自动跟上，取决于这个凭据在 OpenShell 里是“静态值”还是“会去铸造的东西”。**
 
+## 补充实测：加一个 10 秒的监控循环，Vault 的更新到了沙箱
+
+配的东西：
+
+- profile `bridgeprobe-stable`（`profile-stable.yaml`）：与 `bridgeprobe` 完全一样，只多一行 `stable_placeholder: true`。
+- provider `bridge-ref`，`BRIDGE_TOKEN=hcv:secret/data/myapp/token#value`。
+- 沙箱 `rotate-test` 的主进程就是一个循环，每 10s 请求一次 `vault-echo`，把看到的值写进 `/tmp/chain.log`：
+
+  ```sh
+  while :; do
+    wget -qO- --header="Authorization: Bearer ${BRIDGE_TOKEN}" \
+      http://vault-echo.openshell.svc.cluster.local/ >> /tmp/chain.log 2>&1
+    sleep 10
+  done
+  ```
+
+- 监控循环 `rotation-watcher.sh`：每 10s 读一次 Vault 的值，与自己上一次的比，不同就跑
+  `openshell provider update bridge-ref --credential 'BRIDGE_TOKEN=hcv:...' --wait --timeout 60`。
+
+时间线（UTC）：
+
+```text
+13:52:18  vault kv put secret/myapp/token value=rot-2
+13:52:24  watcher: vault value changed: rot-1 -> rot-2, pushing provider update
+          Installed: credentials=true, policy=true, future process environment=true
+          Wait: complete
+13:52:32  /tmp/chain.log 里第一条 rot-2（同一个没重启的进程）
+```
+
+取证方法：最后一行写入时间 `13:56:12`，`grep -c` 得到 rot-1 共 10 行、rot-2 共 23 行，间隔 10s
+→ 首条 rot-2 = 13:56:12 − 22×10s = **13:52:32**。
+
+结论：
+
+- 端到端 **14 秒**（监控间隔 10s + 请求间隔 10s）。
+- `stable_placeholder: true` 有效：进程手里的占位符还是原来那串（进程不重启、环境变量不变），代理已经把它解析成新值。
+- 脚本只是原型：只处理“值变了”，没处理“Vault 里没了”（读到空值就跳过）、多 provider、失败重试。
+- 本次用到的 `rotate-test` / `bridge-ref` / `bridgeprobe-stable` 已删除。
+
 ## 升级怎么做（values 一个字没改）
 
 版本是由命令行 `--version` 决定的，两个 values 文件跟版本无关，可以直接复用。
