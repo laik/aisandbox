@@ -1,0 +1,52 @@
+# 官方 0.1.11 网关 + 外部凭据驱动 credential-bridge（只读引用现有 Vault KV v2）
+# 用法: helm upgrade openshell oci://quay.io/ai-openshell/charts/openshell \
+#         --version 0.1.11 -n openshell -f values-official-0.1.11-bridge.yaml
+# 相对基线只多两处: 选择 credential-bridge 驱动 + 它的 UDS 连接参数。
+# 注意: sidecar 不在 chart 里，升级后要用 bridge-sidecar-patch.yaml 重新打补丁。
+global:
+  image:
+    registry: quay.io
+agentSandbox:
+  preflight:
+    enabled: false
+certManager:
+  enabled: true
+  serverDnsNames:
+  - openshell.arpa
+  - gateway.arpa
+  - openshell-lan.arpa
+  - openshell-vm.home.rapa
+  serverIpAddresses:
+  - 192.168.5.221
+  - 192.168.5.222
+pkiInitJob:
+  enabled: false
+service:
+  type: NodePort
+server:
+  logLevel: debug
+  drivers:
+    kubernetes:
+      allowDriverConfig: true
+      workspaceMode: operator
+      operatorNamespaceLabel: openshell.ai/workspace=true
+  oidc:
+    issuer: https://openshell-vm.home.rapa:31443/realms/aisanbox
+    audience: openshell-cli
+    caConfigMapName: oidc-issuer-ca
+    jwksTtl: 600
+    rolesClaim: realm_access.roles
+    scopesClaim: ''
+gatewayConfig:
+  openshell.gateway:
+    enable_workspace_secrets: true
+    credential_drivers:
+    - credential-bridge
+  openshell.gateway.mtls_auth:
+    enabled: true
+  openshell.gateway.oidc:
+    user_role: ''
+    admin_role: ''
+  openshell.credential_drivers.credential-bridge:
+    transport: uds
+    socket_path: /run/openshell/credential-bridge.sock

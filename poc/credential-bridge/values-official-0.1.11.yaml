@@ -1,0 +1,57 @@
+# OpenShell 官方 0.1.11 网关基线（社区 chart + quay.io 官方镜像，凭据仍用默认加密数据库存储）
+# 用法: helm upgrade openshell oci://quay.io/ai-openshell/charts/openshell \
+#         --version 0.1.11 -n openshell -f values-official-0.1.11.yaml
+# 与现网原值的关系:
+# - 去掉只有自建分支才认识的键: vault 驱动 read_only / reference_path_allowlist、
+#   [openshell.gateway.vault_reference]（官方 0.1.11 没有这些字段，留着会启动失败）。
+# - 不选任何外部凭据驱动 → 沿用网关自带加密数据库存储与已有 KEK Secret，
+#   这样升级后既有 provider 的凭据句柄仍然可解析。
+global:
+  image:
+    registry: quay.io
+
+agentSandbox:
+  preflight:
+    enabled: false
+
+certManager:
+  enabled: true
+  serverDnsNames:
+    - openshell.arpa
+    - gateway.arpa
+    - openshell-lan.arpa
+    - openshell-vm.home.rapa
+  serverIpAddresses:
+    - 192.168.5.221
+    - 192.168.5.222
+
+pkiInitJob:
+  enabled: false
+
+service:
+  type: NodePort
+
+server:
+  logLevel: debug
+  drivers:
+    kubernetes:
+      allowDriverConfig: true
+      workspaceMode: operator
+      operatorNamespaceLabel: "openshell.ai/workspace=true"
+  oidc:
+    issuer: https://openshell-vm.home.rapa:31443/realms/aisanbox
+    audience: openshell-cli
+    caConfigMapName: oidc-issuer-ca
+    jwksTtl: 600
+    rolesClaim: realm_access.roles
+    scopesClaim: ""
+
+gatewayConfig:
+  "openshell.gateway":
+    enable_workspace_secrets: true
+  "openshell.gateway.mtls_auth":
+    enabled: true
+  # 现网把角色门槛置空：mTLS 客户端没有 OIDC 角色，置空后任何已认证用户都可用。
+  "openshell.gateway.oidc":
+    user_role: ""
+    admin_role: ""

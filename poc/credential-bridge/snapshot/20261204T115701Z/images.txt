@@ -1,0 +1,61 @@
+abip-system/abip-bfv5c 192.168.5.221:5000/abip:v1
+abip-system/abip-gd8g8 192.168.5.221:5000/abip:v1
+agent-sandbox-system/agent-sandbox-controller-68846cdb4b-v7xjt registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12
+ate-system/ate-api-server-5b475f6d59-dh4g2 192.168.5.221:5000/substrate/ateapi@sha256:ed9035ce95897add547c3737fbfaa6a4a2289cb1d0373951b6f86ba17ec7e004
+ate-system/ate-api-server-5b475f6d59-qh9pp 192.168.5.221:5000/substrate/ateapi@sha256:ed9035ce95897add547c3737fbfaa6a4a2289cb1d0373951b6f86ba17ec7e004
+ate-system/ate-controller-5c894997dd-6rfpn 192.168.5.221:5000/substrate/atecontroller@sha256:dcd99a898dc23903a021afd1fc58587d79ae63f5c0ee92581cb4be127c0c4281
+ate-system/ate-idp-server-ddf4b75b6-7v8rk 192.168.5.221:5000/substrate/ate-idp-server@sha256:c6173b370d0dfc42675989aca28f506666380ac44aadbef25e020cf37b4cd896
+ate-system/ate-idp-server-ddf4b75b6-bbn5x 192.168.5.221:5000/substrate/ate-idp-server@sha256:c6173b370d0dfc42675989aca28f506666380ac44aadbef25e020cf37b4cd896
+ate-system/atelet-mg2k2 192.168.5.221:5000/substrate/atelet@sha256:f88d6c2a919f4ee18ff43f027a157e075ef228e0920935597281bbba4b4bf5dd
+ate-system/atelet-xt8k7 192.168.5.221:5000/substrate/atelet@sha256:f88d6c2a919f4ee18ff43f027a157e075ef228e0920935597281bbba4b4bf5dd
+ate-system/atenet-egress-66d89bc75d-6hn2g cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+ate-system/atenet-router-67f8dbfbc4-ngbnr cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+ate-system/captest 192.168.5.221:5000/library/busybox:1.37
+ate-system/captest2 192.168.5.221:5000/library/busybox:1.37
+ate-system/k8s-credential-provider-5f56d6cc88-rjp94 192.168.5.221:5000/substrate/kubernetes-secrets@sha256:12292510038a86f4c2988f971d4132b549914cc5593edb56dffe747683d07840
+ate-system/postgres-0 postgres:18-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+ate-system/rustfs-5885bc6668-92tw2 rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+ate-system/rustfs-bucket-init-hddtn amazon/aws-cli:2.38.5@sha256:c8156a0e74e13929a42d7e60f0d4e14e7d28d980cd21822505d4bff80e5460c1
+ate-system/sysctltest 192.168.5.221:5000/library/busybox:1.37
+cert-manager/cert-manager-58449d6bc8-zfgvh quay.io/jetstack/cert-manager-controller:v1.20.3
+cert-manager/cert-manager-cainjector-866c7b6dff-mxd2r quay.io/jetstack/cert-manager-cainjector:v1.20.3
+cert-manager/cert-manager-webhook-7f87576568-qxr7n quay.io/jetstack/cert-manager-webhook:v1.20.3
+default/interested-halfbeak nvcr.io/nvidia/base/ubuntu:24.04
+default/os-supervisor-c5bc0f8d-ea50-4d59-8a96-5a3ee500d975 ghcr.io/nvidia/openshell/supervisor:0.1.7-vault-ro
+default/os-supervisor-f8c46e33-8095-44ed-8c70-c33eeccccddb ghcr.io/nvidia/openshell/supervisor:0.1.7-vault-ro
+default/supple-cottonmouth nvcr.io/nvidia/base/ubuntu:24.04
+egress-target/whoami-895586598-ggb75 192.168.5.221:5000/traefik/whoami:latest
+gatekeeper-system/gatekeeper-controller-manager-796d8f7d67-92mzb ghcr.io/open-policy-agent/gatekeeper:v3.23.1
+identity/keycloak-5d5f79c97d-rxs8r quay.io/keycloak/keycloak:26.4 nginx:1.27-alpine
+kube-system/antrea-agent-8cqwj antrea/antrea-agent-ubuntu:v2.7.0 antrea/antrea-agent-ubuntu:v2.7.0
+kube-system/antrea-agent-jhd5j antrea/antrea-agent-ubuntu:v2.7.0 antrea/antrea-agent-ubuntu:v2.7.0
+kube-system/antrea-controller-746bff87b8-hrw5g antrea/antrea-controller-ubuntu:v2.7.0
+kube-system/coredns-559f6c778d-dcktk registry.k8s.io/coredns/coredns:v1.14.6
+kube-system/coredns-559f6c778d-lmjr7 registry.k8s.io/coredns/coredns:v1.14.6
+kube-system/etcd-vm01 registry.k8s.io/etcd:3.7.0-0
+kube-system/kube-apiserver-vm01 registry.k8s.io/kube-apiserver:v1.37.2
+kube-system/kube-controller-manager-vm01 registry.k8s.io/kube-controller-manager:v1.37.2
+kube-system/kube-proxy-vjxgw registry.k8s.io/kube-proxy:v1.37.2
+kube-system/kube-proxy-vpcw2 registry.k8s.io/kube-proxy:v1.37.2
+kube-system/kube-scheduler-vm01 registry.k8s.io/kube-scheduler:v1.37.2
+kube-system/sub-registry-vm01 docker.io/library/registry:3
+kube-system/tetragon-9rb9s quay.io/cilium/hubble-export-stdout:v1.1.1 quay.io/cilium/tetragon:v1.8.0
+kube-system/tetragon-operator-d87d9b554-hn885 quay.io/cilium/tetragon-operator:v1.8.0
+kube-system/tetragon-ssbmk quay.io/cilium/hubble-export-stdout:v1.1.1 quay.io/cilium/tetragon:v1.8.0
+local-path-storage/local-path-provisioner-7c8846f5ff-swmmf docker.io/rancher/local-path-provisioner:v0.0.32
+openshell/abip-mechanics-test nginx:1.27-alpine
+openshell/console-64b68685bf-q4mrp quay.io/ai-openshell/console:0.1.5 quay.io/oauth2-proxy/oauth2-proxy:v7.15.2
+openshell/openshell-0 ghcr.io/nvidia/openshell/gateway:0.1.11-vault-resolver
+openshell/openshell-console-9df759b9-54bwx ghcr.io/laik/openshell-ui:latest
+openshell/vault-echo-757bbf4c64-jjwvb nginx:1.27-alpine
+podcertificate-controller-system/podcertificate-controller-7d7648d969-hrplt 192.168.5.221:5000/substrate/podcertcontroller@sha256:2bc81f13bdefe12f495c4c5670454f8917c9b58bd680b912d06a7cefb07f8deb
+secrets-store/secrets-store-secrets-store-csi-driver-ngfkg registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0 registry.k8s.io/csi-secrets-store/driver:v1.6.2 registry.k8s.io/sig-storage/livenessprobe:v2.18.0
+secrets-store/secrets-store-secrets-store-csi-driver-stl66 registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0 registry.k8s.io/csi-secrets-store/driver:v1.6.2 registry.k8s.io/sig-storage/livenessprobe:v2.18.0
+secrets-store/vault-csi-provider-5t82j hashicorp/vault-csi-provider:1.7.4
+secrets-store/vault-csi-provider-hksb9 hashicorp/vault-csi-provider:1.7.4
+tenant-b-runtime/os-supervisor-83069506-9153-4c1c-b8ee-bf8797e55a10 ghcr.io/nvidia/openshell/supervisor:0.1.7
+tenant-b-runtime/os-supervisor-e821e41b-9a68-4ba6-a564-fa2b52e50aa1 ghcr.io/nvidia/openshell/supervisor:0.1.7-vault-ro
+tenant-b-runtime/refdemo nvcr.io/nvidia/base/ubuntu:24.04
+tenant-b-runtime/ui-policy-test nvcr.io/nvidia/base/ubuntu:24.04
+vault-demo/vault-766bc5b559-q62w2 hashicorp/vault:1.20.1
+vault-demo/vault-prefix-5dc86f9767-whdv8 nginx:1.27-alpine

@@ -1,0 +1,100 @@
+# credential-bridge 以原生 sidecar 形式挂进网关 Pod（共享 Unix socket 必须同 Pod）。
+# 用法: kubectl -n openshell patch statefulset openshell --patch-file bridge-sidecar-patch.yaml
+# 说明:
+# - 与上游 deploy/sidecar-patch.yaml 的差别：StatefulSet 不是 Deployment；保留网关自带的
+#   SA token 挂载；socket 目录属组必须是网关所在组（本集群 uid/gid 1000），因为驱动把
+#   socket 设为 0660 且要求目录不带 other 权限位，驱动 uid 是 65532。
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: credential-bridge-socket-setup
+          image: 192.168.5.221:5000/openshell-credential-bridge:0.3.1
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec", "mkdir -p /run/openshell && chown 65532:1000 /run/openshell && chmod 2770 /run/openshell"]
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "FOWNER"]
+          volumeMounts:
+            - {name: credential-bridge-socket, mountPath: /run/openshell}
+        - name: credential-bridge
+          image: 192.168.5.221:5000/openshell-credential-bridge:0.3.1
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          args: ["--config", "/etc/credential-bridge/credential-bridge.yaml"]
+          startupProbe:
+            exec:
+              command: &probe ["/openshell-credential-bridge", "--probe-socket", "/run/openshell/credential-bridge.sock"]
+            periodSeconds: 1
+            timeoutSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: *probe
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: *probe
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          volumeMounts:
+            - {name: credential-bridge-socket, mountPath: /run/openshell}
+            - {name: credential-bridge-config, mountPath: /etc/credential-bridge, readOnly: true}
+            - {name: credential-bridge-data, mountPath: /data}
+            - {name: credential-bridge-kek, mountPath: /etc/credential-bridge/kek, readOnly: true}
+            - {name: credential-bridge-vault-token, mountPath: /var/run/secrets/credential-bridge, readOnly: true}
+            - {name: credential-bridge-vault-ca, mountPath: /etc/credential-bridge/vault-ca, readOnly: true}
+      containers:
+        - name: openshell-gateway
+          volumeMounts:
+            - {name: credential-bridge-socket, mountPath: /run/openshell}
+      volumes:
+        - name: credential-bridge-socket
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: credential-bridge-config
+          configMap:
+            name: credential-bridge-config
+        - name: credential-bridge-data
+          persistentVolumeClaim:
+            claimName: openshell-bridge-data
+        - name: credential-bridge-kek
+          secret:
+            secretName: openshell-bridge-kek
+            defaultMode: 0440
+            items:
+              - {key: kek, path: kek}
+        - name: credential-bridge-vault-token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: vault
+                  expirationSeconds: 3600
+        - name: credential-bridge-vault-ca
+          configMap:
+            name: credential-bridge-vault-ca

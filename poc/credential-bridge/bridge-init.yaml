@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bridge-init
+  namespace: openshell
+spec:
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 65532
+  containers:
+    - name: init
+      image: 192.168.5.221:5000/openshell-credential-bridge:0.3.1
+      imagePullPolicy: IfNotPresent
+      args: ["--config", "/etc/credential-bridge/credential-bridge.yaml", "--init-storage"]
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+      volumeMounts:
+        - {name: credential-bridge-config, mountPath: /etc/credential-bridge, readOnly: true}
+        - {name: credential-bridge-data, mountPath: /data}
+        - {name: credential-bridge-kek, mountPath: /etc/credential-bridge/kek, readOnly: true}
+  volumes:
+    - name: credential-bridge-config
+      configMap:
+        name: credential-bridge-config
+    - name: credential-bridge-data
+      persistentVolumeClaim:
+        claimName: openshell-bridge-data
+    - name: credential-bridge-kek
+      secret:
+        secretName: openshell-bridge-kek
+        defaultMode: 0440
+        items:
+          - {key: kek, path: kek}

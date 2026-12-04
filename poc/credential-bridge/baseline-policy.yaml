@@ -1,0 +1,13 @@
+version: 1
+network_policies:
+  echo:
+    endpoints:
+      - host: vault-echo.openshell.svc.cluster.local
+        port: 80
+        protocol: rest
+        enforcement: enforce
+        access: full
+        credential_binding:
+          provider: corp-ref
+    binaries:
+      - path: /usr/bin/wget

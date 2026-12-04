@@ -1,0 +1,36 @@
+# credential-bridge 配置（挂载到网关 Pod 内 /etc/openshell/credential-bridge.yaml）
+# 只读复用现有 Vault KV v2；OpenShell 托管凭据（沙箱 SSH host key 等）落在自己的 SQLite。
+vault:
+  # 走 vault-demo 里的 nginx TLS 前置（/v1/ 直连 vault，未用企业路径前缀）
+  address: https://vault-prefix.vault-demo.svc:8443
+  namespace: ""
+  # 运维白名单：只允许这一条逻辑路径（不含 KV v2 的 data/ 段）
+  allowedPrefixes:
+    - mount: secret
+      prefix: myapp/
+  auth:
+    method: kubernetes
+    mount: kubernetes
+    role: openshell
+    jwtPath: /var/run/secrets/credential-bridge/token
+  tls:
+    caFile: /etc/credential-bridge/vault-ca/ca.crt
+  timeout: 5s
+  failFast: false
+server:
+  socketPath: /run/openshell/credential-bridge.sock
+  metricsAddress: "127.0.0.1:9091"
+  logLevel: debug
+cache:
+  # 测试期关掉缓存：每次 resolve 都直读 Vault，轮换立即可见。生产用 60s。
+  ttl: 0s
+  maxEntries: 256
+storage:
+  backend: sqlite
+  # 必须显式开启：网关自身生成的凭据（沙箱 SSH host key、refresh material）要有地方存
+  allowManaged: true
+  sqlite:
+    path: /data/credentials.db
+  encryption:
+    kekFile: /etc/credential-bridge/kek/kek
+    kekId: v1

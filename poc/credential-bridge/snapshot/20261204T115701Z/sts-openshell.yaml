@@ -1,0 +1,250 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  creationTimestamp: "2026-11-22T04:11:20Z"
+  generation: 41
+  labels:
+    app.kubernetes.io/instance: openshell
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: openshell
+    app.kubernetes.io/version: 0.1.7
+    helm.sh/chart: helm-chart-0.1.7
+  name: openshell
+  namespace: openshell
+  resourceVersion: "1819569"
+  uid: 62f96f1f-6b09-4492-8794-deb7128d5773
+spec:
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  podManagementPolicy: OrderedReady
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: openshell
+      app.kubernetes.io/name: openshell
+  serviceName: openshell-peer
+  template:
+    metadata:
+      annotations:
+        checksum/gateway-config: be8e29969e9ebf8aeef5e9b8e450aa8161541e027c1b49145742dbf4bd04306a
+      labels:
+        app.kubernetes.io/instance: openshell
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: openshell
+        app.kubernetes.io/version: 0.1.7
+        helm.sh/chart: helm-chart-0.1.7
+    spec:
+      containers:
+      - args:
+        - --config
+        - /etc/openshell/gateway.toml
+        - --db-url
+        - sqlite:/var/openshell/openshell.db
+        env:
+        - name: OPENSHELL_REPLICA_ID
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.name
+        - name: OPENSHELL_POD_NAME
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.name
+        - name: OPENSHELL_POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+        - name: OPENSHELL_SERVICE_ACCOUNT_NAME
+          value: openshell
+        - name: OPENSHELL_PEER_SERVICE_NAME
+          value: openshell-peer
+        - name: OPENSHELL_PEER_TOKEN_AUDIENCE
+          value: openshell-gateway-peer
+        - name: OPENSHELL_PEER_SERVICE_ACCOUNT_TOKEN_FILE
+          value: /var/run/secrets/openshell-peer/token
+        - name: OPENSHELL_PEER_POD_LABELS
+          value: app.kubernetes.io/name=openshell,app.kubernetes.io/instance=openshell
+        - name: OPENSHELL_PEER_TLS_SERVER_NAME
+          value: openshell.openshell.svc.cluster.local
+        - name: OPENSHELL_PEER_TLS_CA_FILE
+          value: /etc/openshell-tls/server/ca.crt
+        - name: OPENSHELL_PEER_TLS_CERT_FILE
+          value: /etc/openshell-tls/peer-client/tls.crt
+        - name: OPENSHELL_PEER_TLS_KEY_FILE
+          value: /etc/openshell-tls/peer-client/tls.key
+        - name: SSL_CERT_FILE
+          value: /etc/openshell-tls/oidc-ca/ca.crt
+        - name: XDG_STATE_HOME
+          value: /var/lib/openshell-state
+        - name: OPENSHELL_TELEMETRY_ENABLED
+          value: "true"
+        image: ghcr.io/nvidia/openshell/gateway:0.1.11-vault-resolver
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: health
+            scheme: HTTP
+          initialDelaySeconds: 2
+          periodSeconds: 5
+          successThreshold: 1
+          timeoutSeconds: 1
+        name: openshell-gateway
+        ports:
+        - containerPort: 8080
+          name: grpc
+          protocol: TCP
+        - containerPort: 8081
+          name: health
+          protocol: TCP
+        - containerPort: 9090
+          name: metrics
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /readyz
+            port: health
+            scheme: HTTP
+          initialDelaySeconds: 1
+          periodSeconds: 2
+          successThreshold: 1
+          timeoutSeconds: 1
+        resources: {}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+          runAsUser: 1000
+          seccompProfile:
+            type: RuntimeDefault
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /healthz
+            port: health
+            scheme: HTTP
+          periodSeconds: 2
+          successThreshold: 1
+          timeoutSeconds: 1
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /var/openshell
+          name: openshell-data
+        - mountPath: /etc/openshell/gateway.toml
+          name: gateway-config
+          readOnly: true
+          subPath: gateway.toml
+        - mountPath: /etc/openshell-jwt
+          name: sandbox-jwt
+          readOnly: true
+        - mountPath: /var/run/secrets/openshell-peer
+          name: gateway-peer-token
+          readOnly: true
+        - mountPath: /etc/openshell-tls/server
+          name: tls-cert
+          readOnly: true
+        - mountPath: /etc/openshell-tls/peer-client
+          name: peer-client-tls
+          readOnly: true
+        - mountPath: /etc/openshell-tls/client-ca
+          name: tls-client-ca
+          readOnly: true
+        - mountPath: /etc/openshell-tls/oidc-ca
+          name: oidc-ca
+          readOnly: true
+        - mountPath: /etc/openshell-tls/vault-ca
+          name: vault-ca
+          readOnly: true
+        - mountPath: /var/lib/openshell-state
+          name: gateway-state
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext:
+        fsGroup: 1000
+      serviceAccount: openshell
+      serviceAccountName: openshell
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - configMap:
+          defaultMode: 420
+          name: openshell-config
+        name: gateway-config
+      - name: sandbox-jwt
+        secret:
+          defaultMode: 256
+          secretName: openshell-jwt-keys
+      - name: gateway-peer-token
+        projected:
+          defaultMode: 400
+          sources:
+          - serviceAccountToken:
+              audience: openshell-gateway-peer
+              expirationSeconds: 3600
+              path: token
+      - name: tls-cert
+        secret:
+          defaultMode: 420
+          secretName: openshell-server-tls
+      - name: peer-client-tls
+        secret:
+          defaultMode: 420
+          secretName: openshell-client-tls
+      - name: tls-client-ca
+        secret:
+          defaultMode: 420
+          items:
+          - key: ca.crt
+            path: ca.crt
+          secretName: openshell-server-tls
+      - configMap:
+          defaultMode: 420
+          name: oidc-issuer-ca
+        name: oidc-ca
+      - configMap:
+          defaultMode: 420
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: vault-ca
+        name: vault-ca
+      - emptyDir: {}
+        name: gateway-state
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: 1
+      partition: 0
+    type: RollingUpdate
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: openshell-data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 1Gi
+      volumeMode: Filesystem
+    status:
+      phase: Pending
+status:
+  availableReplicas: 1
+  collisionCount: 0
+  currentReplicas: 1
+  currentRevision: openshell-6b5858c8f5
+  observedGeneration: 41
+  readyReplicas: 1
+  replicas: 1
+  updateRevision: openshell-6b5858c8f5
+  updatedReplicas: 1

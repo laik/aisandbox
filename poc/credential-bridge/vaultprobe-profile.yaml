@@ -1,0 +1,19 @@
+id: bridgeprobe
+display_name: credential-bridge probe
+description: Minimal provider for read-only Vault reference tests
+category: other
+credentials:
+  - name: api_token
+    description: API token held in Vault, referenced read-only
+    env_vars: [BRIDGE_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    query_param: ""
+endpoints: []
+binaries: []
+inference_capable: false
+discovery:
+  credentials: [api_token]
+source: user
+scope: workspace

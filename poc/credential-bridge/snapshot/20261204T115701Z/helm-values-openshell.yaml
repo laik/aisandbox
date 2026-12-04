@@ -1,0 +1,55 @@
+USER-SUPPLIED VALUES:
+USER-SUPPLIED VALUES: null
+agentSandbox:
+  preflight:
+    enabled: false
+certManager:
+  enabled: true
+  serverDnsNames:
+  - openshell.arpa
+  - gateway.arpa
+  - openshell-lan.arpa
+  - openshell-vm.home.rapa
+  serverIpAddresses:
+  - 192.168.5.221
+  - 192.168.5.222
+gateway:
+  image:
+    tag: 0.1.7-api-prefix
+gatewayConfig:
+  openshell.credential_drivers.vault:
+    api_path_prefix: bu-a
+  openshell.drivers.kubernetes:
+    operator_namespace_file: null
+    operator_namespace_label: openshell.ai/workspace=true
+    workspace_mode: operator
+pkiInitJob:
+  enabled: false
+server:
+  credentialDrivers:
+    vault:
+      address: https://vault-prefix.vault-demo.svc:8443
+      authMethod: kubernetes
+      caConfigMapName: vault-ca
+      enabled: true
+      kubernetesAuthMount: kubernetes
+      kvVersion: "2"
+      mount: secret
+      role: openshell
+  drivers:
+    kubernetes:
+      allowDriverConfig: true
+  extraVolumeMounts: []
+  extraVolumes: []
+  logLevel: debug
+  oidc:
+    adminRole: os-admin
+    audience: openshell-cli
+    caConfigMapName: oidc-issuer-ca
+    issuer: https://openshell-vm.home.rapa:31443/realms/aisanbox
+    jwksTtl: 600
+    rolesClaim: realm_access.roles
+    scopesClaim: ""
+    userRole: os-user
+service:
+  type: NodePort
