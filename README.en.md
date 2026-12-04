@@ -1,4 +1,4 @@
-# aisanbox-inske · Multi-Tenant AI Agent Sandbox POC
+# aisandbox · Multi-Tenant AI Agent Sandbox POC
 
 > **Give every tenant an AI agent sandbox that is both controllable and observable.**
 > Provision a tenant → the tenant's own OpenShell Gateway → a Pi sandbox with policy and credential boundaries →

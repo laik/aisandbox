@@ -1,4 +1,4 @@
-# aisanbox-inske · 多租户 AI Agent Sandbox POC
+# aisandbox · 多租户 AI Agent Sandbox POC
 
 > **给每个租户一个管得住、也看得见的 AI agent 沙箱。**
 > 开通租户 → 租户自己的 OpenShell Gateway → 带策略与凭据边界的 Pi 沙箱 → 模型调用经 Supervisor 代理 →
