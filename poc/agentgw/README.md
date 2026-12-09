@@ -6,6 +6,37 @@ agentgateway；agentgateway 用集群里已有的 Keycloak（realm `aisanbox`）
 
 ## 架构
 
+```mermaid
+flowchart LR
+    C["client<br/>(curl / A2A / MCP 客户端)"]
+
+    subgraph kc["Keycloak · identity ns"]
+        KC["realm: aisanbox<br/>NodePort :31443<br/>JWKS 集群内 :8080"]
+    end
+
+    subgraph vm01["vm01 · 192.168.5.221"]
+        AGW["agentgateway v1.8.1 :3000<br/>jwtAuth strict<br/>issuer=aisanbox, aud=openshell-cli"]
+    end
+
+    subgraph cls["k8s-221 集群"]
+        subgraph os["OpenShell gateway · openshell ns :31761"]
+            SR["service routing<br/>按 Host 路由<br/>(*--a2ademo--*).openshell.localhost"]
+        end
+        subgraph sbx["sandbox a2ademo · default ns"]
+            A2A["A2A echo agent<br/>:9999"]
+            MCPS["MCP server (streamable HTTP)<br/>:8000/mcp"]
+        end
+    end
+
+    C -- "1. password grant 拿 JWT" --> KC
+    C -- "2. 请求 + Bearer JWT" --> AGW
+    AGW -. "3. 验签 (JWKS)" .-> KC
+    AGW -- "4a. /a2a/* (A2A 协议解析)" --> SR
+    AGW -- "4b. /mcp (MCP 协议解析)" --> SR
+    SR -- "9999" --> A2A
+    SR -- "8000" --> MCPS
+```
+
 ```
 client (带 Keycloak JWT)
   → agentgateway v1.8.1 @ vm01:3000        jwtAuth strict, issuer/aud=openshell-cli
