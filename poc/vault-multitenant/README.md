@@ -9,9 +9,9 @@ rotation 周期自动轮换。
 - **B. 独立 SDK 验证程序**：纯 Go + `hashicorp/vault/api`，先验证模式可行性
 
 ```
-t-50933-rt-1/SA vault-sa ──login(role=t-50933-rt-1)──▶ Vault client 1 ──▶ global/kv/data/t-50933-rt-1/*
-t-50933-rt-2/SA vault-sa ──login(role=t-50933-rt-2)──▶ Vault client 2 ──▶ global/kv/data/t-50933-rt-2/*
-t-50933-rt-3/SA vault-sa ──login(role=t-50933-rt-3)──▶ Vault client 3 ──▶ global/kv/data/t-50933-rt-3/*
+tenant-1/SA vault-sa ──login(role=tenant-1)──▶ Vault client 1 ──▶ global/kv/data/tenant-1/*
+tenant-2/SA vault-sa ──login(role=tenant-2)──▶ Vault client 2 ──▶ global/kv/data/tenant-2/*
+tenant-3/SA vault-sa ──login(role=tenant-3)──▶ Vault client 3 ──▶ global/kv/data/tenant-3/*
                                             每租户独立 client ──▶ 值进内存，按 rotation 重读
 ```
 
@@ -27,23 +27,23 @@ t-50933-rt-3/SA vault-sa ──login(role=t-50933-rt-3)──▶ Vault client 3 
 2. 每租户一个 policy（只读自己前缀）+ 一个 role：
 
 ```bash
-# 以租户 t-50933-rt-1 为例；role 名建议 = namespace 名（bridge 缺省用 namespace 当 role）
-vault policy write t-50933-rt-1 - <<EOF
-path "global/kv/data/t-50933-rt-1/*" { capabilities = ["read"] }
+# 以租户 tenant-1 为例；role 名建议 = namespace 名（bridge 缺省用 namespace 当 role）
+vault policy write tenant-1 - <<EOF
+path "global/kv/data/tenant-1/*" { capabilities = ["read"] }
 EOF
-vault write auth/kubernetes/role/t-50933-rt-1 \
+vault write auth/kubernetes/role/tenant-1 \
   bound_service_account_names=vault-sa \
-  bound_service_account_namespaces=t-50933-rt-1 \
+  bound_service_account_namespaces=tenant-1 \
   audience=https://kubernetes.default.svc.cluster.local \
-  token_ttl=1h policies=t-50933-rt-1
+  token_ttl=1h policies=tenant-1
 ```
 
 3. 租户 namespace 里建 SA 并取 token（audience 必须与 role 一致）：
 
 ```bash
-kubectl create ns t-50933-rt-1
-kubectl -n t-50933-rt-1 create sa vault-sa
-kubectl -n t-50933-rt-1 create token vault-sa \
+kubectl create ns tenant-1
+kubectl -n tenant-1 create sa vault-sa
+kubectl -n tenant-1 create token vault-sa \
   --audience=https://kubernetes.default.svc.cluster.local --duration=24h
 ```
 
@@ -106,16 +106,16 @@ curl -s http://127.0.0.1:19092/api/v1/values  | jq .   # 内存值
 ```json
 [
   {
-    "namespace": "t-50933-rt-1",
+    "namespace": "tenant-1",
     "sa": "vault-sa",
     "token": "<该 ns 的 SA JWT，可省略>",
     "mapping": [
-      {"key": "username", "path": "/v1/global/kv/data/t-50933-rt-1/secret/svc.admin.x", "rotation": "10s"},
-      {"key": "mylxx",    "path": "/v1/global/kv/data/t-50933-rt-1/secret/abc123",      "rotation": "10s"}
+      {"key": "username", "path": "/v1/global/kv/data/tenant-1/secret/svc.admin.x", "rotation": "10s"},
+      {"key": "mylxx",    "path": "/v1/global/kv/data/tenant-1/secret/abc123",      "rotation": "10s"}
     ]
   },
-  {"namespace": "t-50933-rt-2", "...": "..."},
-  {"namespace": "t-50933-rt-3", "...": "..."}
+  {"namespace": "tenant-2", "...": "..."},
+  {"namespace": "tenant-3", "...": "..."}
 ]
 ```
 
@@ -130,9 +130,9 @@ curl -s http://127.0.0.1:19092/api/v1/values  | jq .   # 内存值
 验证轮换：
 
 ```bash
-vault kv put global/kv/t-50933-rt-2/secret/svc.admin.x username=RT2-ROTATED-xxx
+vault kv put global/kv/tenant-2/secret/svc.admin.x username=RT2-ROTATED-xxx
 sleep 12
-curl -s :19092/api/v1/values | jq '."t-50933-rt-2".username'   # "RT2-ROTATED-xxx"
+curl -s :19092/api/v1/values | jq '."tenant-2".username'   # "RT2-ROTATED-xxx"
 ```
 
 ### A.4 集群实测结果（2026-12-10，gateway sidecar + 真 Vault）
@@ -142,7 +142,7 @@ curl -s :19092/api/v1/values | jq '."t-50933-rt-2".username'   # "RT2-ROTATED-xx
 | `PUT /api/v1/tenants` 下发 3 租户 | ✅ 204，立即生效 |
 | `GET /api/v1/values` | ✅ 3 租户 username/mylxx 全部读到（各自 role 各自的值） |
 | role 隔离（租户1 client 读租户2 路径） | ✅ permission denied |
-| Vault 改值 → 内存自动更新 | ✅ 10s 内 `RT2-ROTATED-235041` |
+| Vault 改值 → 内存自动更新 | ✅ 10s 内 `ROTATED-000926` |
 
 ---
 
@@ -151,7 +151,7 @@ curl -s :19092/api/v1/values | jq '."t-50933-rt-2".username'   # "RT2-ROTATED-xx
 ```bash
 bash setup.sh        # 一键建 ns/SA/token/policy/role/种子密钥，生成 config.json（含 token，不入库）
 go build -o vmt .    # 在能连到 Vault 的机器上（ClusterIP 不可达时到 vm01 上跑）
-VAULT_ADDR=http://10.103.125.108:8200 ./vmt -config config.json
+VAULT_ADDR=http://$VAULT_CLUSTER_IP:8200 ./vmt -config config.json
 ```
 
 行为：3 租户各自 k8s login → 按 mapping 读 KV v2 → 值进内存 `Store` →
@@ -168,6 +168,21 @@ VAULT_ADDR=http://10.103.125.108:8200 ./vmt -config config.json
 4. rotation 在 JSON 里是字符串，Go `time.Duration` 不能直接反序列化，要手动 parse。
 5. 手拼 OCI 镜像忘更新 `rootfs.diff_ids` → chain ID 不变 → containerd 用旧
    snapshot，pod 里跑的还是旧二进制（现象极具迷惑性：报"配置解析失败"）。
-6. 本集群节点 `/etc/containerd/certs.d/192.168.5.221:5000/hosts.toml` 强制 https，
+6. 本集群节点 `/etc/containerd/certs.d/$REGISTRY/hosts.toml` 强制 https，
    而 registry 实际是 http——CRI 拉取会静默拿到坏缓存；用
    `ctr -n k8s.io images import` 直接导入两节点最稳。
+## 本地复测记录（2026-12-11，通用租户名）
+
+`setup.sh` 已参数化：`TENANT_PREFIX=demo bash setup.sh` 生成 `demo-rt-1/2/3`
+三租户。本地跑 bridge（memory backend + `adminAddress: 127.0.0.1:9092`，
+Vault 经 port-forward）复测：
+
+| 步骤 | 结果 |
+|---|---|
+| `PUT /api/v1/tenants`（3 租户，rotation 10s） | ✅ 204 |
+| `GET /api/v1/values` | ✅ `tenant-N` 各自 username/mylxx 全读到 |
+| Vault 改 `tenant-2` 值 → 13s 后查 | ✅ 内存变 `ROTATED-000926`，其他租户不变 |
+| `GET /api/v1/tenants` | ✅ 无 token 字段 |
+
+上游仓库的完整测试文档（变量化 + 全部输出）：
+[AIAgentRuntime/openshell-credential-bridge docs/tenant-api-testing.md](https://github.com/AIAgentRuntime/openshell-credential-bridge/blob/main/docs/tenant-api-testing.md)

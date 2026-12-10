@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # 模拟 onboarding：3 个 namespace、同名 SA vault-sa、各自不同的 Vault role/policy。
 # 产出: config.json（含 3 个 SA token），供 go 验证程序使用。
-# 用法: bash setup.sh   （需要 kubectl + 能 exec 进 vault pod）
+# 用法: TENANT_PREFIX=demo bash setup.sh   （需要 kubectl + 能 exec 进 vault pod）
+# 租户 namespace 为 ${TENANT_PREFIX}-rt-1/2/3，Vault role 名 = namespace 名
 set -euo pipefail
 CTX=${CTX:-k8s-221}
+PREFIX=${TENANT_PREFIX:-demo}
 K="kubectl --context $CTX"
 VP=$($K -n vault-demo get pods -o name | grep -m1 '^pod/vault-' | cut -d/ -f2)   # vault 本体（非 prefix）
 VT() { $K -n vault-demo exec "$VP" -- env VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root sh -c "$1"; }
 AUD=https://kubernetes.default.svc.cluster.local
 MOUNT=global/kv
 
-NS_LIST="t-50933-rt-1 t-50933-rt-2 t-50933-rt-3"
+NS_LIST="${PREFIX}-rt-1 ${PREFIX}-rt-2 ${PREFIX}-rt-3"
 
 echo "== 1. namespace + SA vault-sa + token =="
 TOKENS=""
