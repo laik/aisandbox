@@ -186,3 +186,14 @@ Vault 经 port-forward）复测：
 
 上游仓库的完整测试文档（变量化 + 全部输出）：
 [AIAgentRuntime/openshell-credential-bridge docs/tenant-api-testing.md](https://github.com/AIAgentRuntime/openshell-credential-bridge/blob/main/docs/tenant-api-testing.md)
+
+## Workspace 前缀限制（2026-12-11，PR #10/#11 已合并上游）
+
+租户 `t-itamid-os-1` 的多个 runtime（`-rt1`、`-rt2`…）共享前缀
+`t-itamid-os-1/`。两层授权：
+1. `vault.allowedPrefixes` 配租户前缀（进程级上限）
+2. runtime 经 `PUT /api/v1/tenants` onboard 后，bridge 自动把它限制在自己的
+   mapping 派生前缀内——跨租户 `hcv:` 引用在 bridge 层直接拒绝，不依赖 Vault policy
+
+集成测试（fake Vault + UDS 全链路）本地通过，结果表在上游
+`docs/tenant-api-testing.md` 第 7 节。
