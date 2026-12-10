@@ -52,14 +52,35 @@ config.json 即用户设计的参数形状：
 | role 隔离：租户1 的 client 读租户2 路径 | ✅ permission denied |
 | rotation：改 Vault 值后内存自动更新 | ✅ `username` 10s 内变为 `ROTATED-230735` |
 
-## 到 credential-bridge 的映射（下一步）
+## credential-bridge 集成版（已部署验证，2026-12-10）
 
-| 本验证 | credential-bridge 对应物 |
+同样的模式已做进 credential-bridge（fork 分支 `feat/tenant-mappings`）：
+
+- 配置经**管理 API** 运行时写入（不用改 helm/values）：`PUT /api/v1/tenants`，
+  body 就是上面 config.json 的形状（全量替换，校验后持久化）
+- 配置持久化在 credential store（sqlite/**postgres**/memory 皆可，object type
+  `bridge.tenant-mapping`）；**值只放内存**，按每条 mapping 的 rotation 周期重读
+- `GET /api/v1/tenants`（token 脱敏）、`GET /api/v1/values`（当前内存值）
+- 每个租户独立 Vault client：`role` 缺省 = namespace；`token` 可选（其他 ns 的 SA
+  JWT，只能经 API 传入，YAML 里配置会被拒——保留上游对 `auth.token` 的防护）
+- 开关：`server.adminAddress`（缺省空 = 关闭）
+
+集群实测（gateway sidecar 挂新 bridge，镜像 `openshell-credential-bridge-go:mem-3`，
+admin API 经 port-forward :9092）：
+
+```
+curl -X PUT :9092/api/v1/tenants --data-binary @config.json   # 204，3 个租户生效
+GET /api/v1/values  -> 3 租户的 username/mylxx 全部读到（各自 role 各自的值）
+改 Vault 值 -> 10s 内内存自动更新（rt-2 username = RT2-ROTATED-235041）
+```
+
+## 本验证 vs bridge 实现
+
+| 本验证（独立程序） | bridge 实现 |
 |---|---|
-| config.json | pgsql 里的配置表（tenant/sa/role/mapping/rotation） |
-| `login()` 每租户一个 client | bridge 的 per-workspace Vault client（已有 `vault.auth.roles` 概念） |
-| 内存 `Store` | bridge 已有的内存缓存（`cache.ttl`），或 memory backend 的 store |
-| rotation ticker | bridge 目前是拉式（resolve 时读）；推送式刷新是新增能力 |
+| config.json | credential store 里的配置对象（可换 postgres） |
+| 命令行启动 | 管理 API `PUT /api/v1/tenants` |
+| 内存 `Store` | 内存值缓存（不落盘），进程重启后从 store 重载配置重新拉值 |
 
 坑记录：
 1. KV v2 读路径必须带 `data/`（`/v1/<mount>/data/<logical>`），用户原设计里的
