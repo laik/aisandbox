@@ -95,3 +95,27 @@ bash build-publish-deploy-verify.sh all
 | 对 token `GET /tenants` | 200 |
 | 对 token `PUT /tenants` | 204 |
 | 对 token `GET /values` | 200（3 租户值读到） |
+
+## 本地冒烟测试（2026-12-11，Mac，无集群）
+
+假 Vault（python stub，login/health/KV read）+ 真驱动二进制（`go build ./cmd/driver`）：
+
+```bash
+go build -o /tmp/bridge-local ./cmd/driver
+head -c 32 /dev/urandom > /tmp/bl-kek.bin        # storage KEK（必填，缺失启动失败）
+echo synthetic-jwt > /tmp/bl-jwt
+echo "local-test-token-123" > /tmp/bl-admin-token
+# bridge-local.yaml: vault.backend + memory storage + adminAddress + adminTokenFile
+/tmp/bridge-local -config /tmp/bridge-local.yaml &
+TOKEN=$(cat /tmp/bl-admin-token)
+curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18092/api/v1/tenants                      # 401
+curl -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer bad" http://127.0.0.1:18092/api/v1/values  # 401
+curl -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18092/api/v1/tenants # 200
+curl -o /dev/null -w '%{http_code}\n' -X PUT -H "Authorization: Bearer $TOKEN" -d @tenants.json http://127.0.0.1:18092/api/v1/tenants # 204
+```
+
+结果：401 / 401 / 200 / 204，与集群一致。注意 KEK 文件缺失时驱动直接启动失败
+（`invalid credential encryption key`）——这是 fail-closed 设计的一部分。
+
+测试套件（本机全绿）：`go test ./...`（12 包）、`-race`（tenants/config）、
+`go test -tags integration ./tests/`。
