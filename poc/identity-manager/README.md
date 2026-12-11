@@ -1,121 +1,186 @@
-# Identity Manager 部署验证记录（2026-12-11）
+# Identity Manager POC — 自动化 Runbook
 
-对应上游 PR：[AIAgentRuntime/openshell-credential-bridge#13](https://github.com/AIAgentRuntime/openshell-credential-bridge/pull/13)（Phase 1–3，未合并，等验收）
+> 本文档面向**执行者（人或 AI）**：按顺序执行即可从零完成
+> 构建 → 发布 → 部署 → 验证 → 越权测试 全流程。每步都给出命令与**期望输出**，
+> 不符即停、按"坑"一节排查。
 
-## 构建 → 发布 → 部署链路
+## 0. 这套东西是什么
 
-| 步骤 | 机器 | 结果 |
+OpenShell 网关内嵌的 **credential bridge**（Go 驱动）替换默认实现，提供：
+
+- **Identity Manager**（`internal/identity`）：每个租户/角色一个 Vault 身份，
+  相同 Spec 去重共享 session，`MaxIdentities=256`
+- **多租户密钥映射**（`internal/tenants`）：3+ 个 k8s namespace（同名 SA
+  `vault-sa`、不同 Vault role）onboard 进 bridge；配置持久化（存储后端），
+  **密钥值只放内存**并按 rotation 周期轮换
+- **管理 API**（默认 `:9092`）：`PUT/GET/DELETE /api/v1/tenants`、
+  `GET /api/v1/values`；**全端点要求 `Authorization: Bearer <token>`**
+  （token 来自 `server.adminTokenFile`，fail-closed）
+- **workspace 前缀强制**：onboard 租户的 mapping 路径首段派生 per-workspace
+  前缀，越权引用在 bridge 层拒绝（`outside the workspace's onboarded prefixes`）
+
+上游仓库：`github.com/AIAgentRuntime/openshell-credential-bridge`（main 即最新，
+含全部功能：PR #6 memory backend、#7 tenant mappings、#10/#11 workspace 前缀、
+#13 Identity Manager、#14 管理 API 鉴权、#15 vuln/fmt 修复）。
+
+## 1. 环境与前置条件
+
+| 角色 | 地址 | 说明 |
 |---|---|---|
-| 构建 linux/amd64 | 192.168.5.190（go 1.23 + GOTOOLCHAIN=auto 拉 1.26） | ✅ 33,820,792 B，md5 `8e9621bb59d91d9dde0b04632c33773e` |
-| 打镜像（rootfs 替换二进制，**diff_id 同步更新**） | vm01 | ✅ 新 diff_id `0dfcf06a…` |
-| 发布 registry `192.168.5.221:5000/openshell-credential-bridge-go:im-1` | vm01 → :5000（plain-http） | ✅ layer/config/manifest 全 201 |
-| 导入节点（CRI https 路径坏，走 `ctr images import`） | vm01 + vm02 | ✅ |
-| 滚动 gateway sts（init 容器 → im-1） | k8s-221 | ✅ `1/1 Running`，日志 `tenant management API listening` |
-| 镜像内二进制 == 190 构建产物 | vm01 | ✅ md5 一致 |
+| 操作机 | 本机 | kubectl context `k8s-221`、`openshell` CLI、ssh 免密到下列主机 |
+| 构建机 | `192.168.5.190` | x86_64，`/usr/local/go/bin/go`（≥1.23，GOTOOLCHAIN=auto 拉 1.26）、gcc、docker（有 Docker Hub 凭据） |
+| VM01 | `192.168.5.221` | k8s control-plane + 节点；registry `:5000`（plain-http）；`/tmp/memimg3` 为镜像基底目录（debian rootfs） |
+| VM02 | `192.168.5.222` | k8s 节点 |
+| Vault | ns `vault-demo` | KV v2 mount `global/kv` 与 `secret/`；k8s auth 已启用 |
+| 网关 | sts `openshell/openshell` | bridge 以子进程跑在容器 `openshell-gateway` 里 |
 
-## 功能验证（经 port-forward :19092 → pod :9092）
-
-| # | 用例 | 期望 | 实测 |
-|---|---|---|---|
-| 1 | `PUT /api/v1/tenants`（demo-rt-1/2/3） | 204 | ✅ 204 |
-| 2 | `GET /api/v1/values` | 3 租户 × 2 key | ✅ 全读到 |
-| 3 | `DELETE /api/v1/tenants/demo-rt-2` | 204 + 值消失 | ✅ after: [rt-1, rt-3] |
-| 4 | 重新 PUT | 204 + 值恢复 | ✅ restored（含 Vault 轮换值） |
-| 5 | 非法 path（`/etc/passwd`） | 400 | ✅ 400 |
-| 6 | `GET /api/v1/tenants` 无 token | False | ✅ False |
-
-## 手工验证
+前置检查（全部通过才开始）：
 
 ```bash
-cd poc/identity-manager
-# 全流程（或分段：build | publish | deploy | verify）
+kubectl get pod openshell-0 -n openshell                      # 1/1 Running
+kubectl -n vault-demo get pods | grep vault-                  # Running
+export OPENSHELL_GATEWAY_INSECURE=true
+openshell -g os-tadmin workspace list                          # 能列表即可; token 过期则:
+#   bash ../identity/relogin.sh os-tadmin <user> <pass>
+```
+
+## 2. 环境变量（全部可覆盖）
+
+```bash
+BUILD_HOST=root@192.168.5.190     # 构建机
+VM01=root@192.168.5.221
+VM02=root@192.168.5.222
+IMAGE_TAG=im-3                    # 每次改动递增
+REPO=192.168.5.221:5000/credential-bridge-go
+UPSTREAM=https://github.com/AIAgentRuntime/openshell-credential-bridge
+BRANCH=main                       # 镜像构建源
+ADMIN_PORT=19092                  # 本机 port-forward
+```
+
+## 3. 一键流程（推荐路径）
+
+```bash
+# 0) 造 demo 租户数据（Vault 里写 3 个租户的密钥, 幂等）
+TENANT_PREFIX=demo bash ../vault-multitenant/setup.sh
+#    生成 ../vault-multitenant/config.json（verify 阶段的 PUT 负载）
+
+# 1) 构建→发布→部署→验证（可分段: build|publish|deploy|verify|all）
 bash build-publish-deploy-verify.sh all
-
-# 只重跑功能验证（集群已是 im-1 时）：
-#   先准备 demo 租户: TENANT_PREFIX=demo bash ../vault-multitenant/setup.sh
-#   再: bash build-publish-deploy-verify.sh verify
 ```
 
-脚本按阶段拆分，可单独重跑；`IMAGE_TAG`/`BRANCH`/主机都可用环境变量覆盖。
+各阶段期望输出：
 
-## 注意
-
-- 集群当前 `storage.backend: memory`：gateway pod 重启后租户配置清空，需重新 PUT（脚本 verify 的第 4 步已覆盖该场景）
-- SA JWT 现在经 KEK 密封入库（PR #13 新功能）；memory backend 下无感，切 postgres 后生效
-- 验收通过后：合并 PR #13 → 需要的话再做 Phase 4（driver 侧 `IdentityFor`）
-## 跨 workspace 越权测试（2026-12-11，实测通过）
-
-脚本：`cross-workspace-test.sh`。实测结果：
-
-| 用例 | 期望 | 实测 |
-|---|---|---|
-| tenant-a-runtime 存自己 onboarded 的 key | Created | ✅ |
-| tenant-b-runtime 存自己 onboarded 的 key | Created | ✅ |
-| tenant-a-runtime 存 demo-rt-2（B 的）key | 拒绝 | ✅ `outside the workspace's onboarded prefixes` |
-| tenant-b-runtime 存 demo-rt-1（A 的）key | 拒绝 | ✅ 同上 |
-| xs1（tenant-a-runtime）sandbox | Ready + HCV_TOKEN 注入 | ✅ |
-| xs2（tenant-b-runtime）sandbox | Ready + HCV_TOKEN 注入 | ✅ |
-| 网关日志 | StoreCredential PermissionDenied 留痕 | ✅ |
-
-测试设计要点：**Vault 角色 policy 故意放开两个 demo 前缀**（Vault 层不设防），
-越权拦截完全由 bridge 的 workspace 前缀强制完成——证明防线的独立性。
-
-已知边界（设计如此，文档有写）：
-- **未 onboard 的 workspace 不受限**，只受全局 allowedPrefixes 约束。实测
-  `default` workspace 能存 demo key（因为测试把 demo 前缀加进了全局 allowlist）。
-  生产上全局 allowlist 应只放本进程该管的路径。
-- env 注入的是惰性解析句柄（`openshell:resolve:env:...`），真实值在首次使用时
-  经网关解析，解析同样过 workspace 检查。
-
-踩坑记录：
-- 新建 workspace 的 ns 需要 `openshell.ai/workspace=true` 标签（operator 模式）
-- tenant-a-runtime 自带 CSI vault-inline 卷依赖 `secret/data/csi/db`，缺了会卡
-  Init（已补种子值）
-- sandbox exec 是新进程，provider env 走 credential_binding + policy 注入
-
-## 镜像（含管理 API 鉴权，2026-12-11）
-
-| 镜像 | 说明 |
+| 阶段 | 期望 |
 |---|---|
-| `docker.io/laiks/openshell-credential-bridge:im-2` | **当前**：Identity Manager Phase 1–3 + 管理 API bearer 鉴权（`adminTokenFile`，fail-closed）+ workspace 前缀强制。digest `sha256:a5185a1f0abeb482ec6552726f8bf745f7688aa795491833867e937f526afb04`，190 上构建（CGO sqlite_all），linux/amd64 |
-| `192.168.5.221:5000/credential-bridge-go:im-2` | 同内容，本地 registry 副本（集群实际拉取用，OCI tar `ctr images import` 分发到 vm01/vm02） |
-| `docker.io/laiks/openshell-credential-bridge:im-1` | 上一版：无管理 API 鉴权（已被 im-2 取代，仅留档） |
+| build | `二进制 md5: <32位>`（记录之，后面比对） |
+| publish | `diff_id: <16位>` + `manifest:201` + 两节点 `import ... saved` |
+| deploy | `1/1 Running` + 日志含 `tenant management API listening` 和 `credential driver ready` |
+| verify | `401/401/200` + PUT `204` + values 3 租户 + DELETE 后少一个 + 恢复 + 非法 400 + 脱敏 False |
 
-集群部署 im-2 需要：
-- Secret `openshell/bridge-admin-token`（内容 = `openssl rand -hex 32`），挂到
-  `/etc/credential-bridge/admin-token/token`
-- cm `rust-bridge-config` 的 `server.adminTokenFile: /etc/credential-bridge/admin-token/token`
+脚本做的事（手动排查时照此核对）：
+1. **build**：190 上 `git clone --depth 5 $UPSTREAM -b $BRANCH` →
+   `CGO_ENABLED=1 go build -tags sqlite_all ./cmd/driver` → 二进制传到 VM01
+2. **publish**：VM01 上复制 `$BASE_IMG_DIR`（默认 `/tmp/memimg3`）→ 替换
+   `layer/usr/local/bin/openshell-vault-bridge` → 重打 layer.tar 并**同步
+   config.json 的 rootfs.diff_ids**（见坑#1）→ OCI tar → registry PUT +
+   `ctr images import` 到两节点
+3. **deploy**：`ensure_admin_auth`（Secret `bridge-admin-token` 不存在则
+   `head -c 32 /dev/urandom | base64` 生成；sts 挂 volume 到
+   `/etc/credential-bridge/admin-token`；cm `rust-bridge-config` 写入
+   `adminTokenFile: /etc/credential-bridge/admin-token/token`）→ patch sts
+   镜像 → 删 pod 滚动
+4. **verify**：port-forward `:9092` → token 从 Secret 读出 → 鉴权矩阵 +
+   租户 CRUD + 值读取
 
-鉴权实测（im-2）：
-
-| 请求 | 结果 |
-|---|---|
-| 无 token | 401 |
-| 错 token | 401 |
-| 对 token `GET /tenants` | 200 |
-| 对 token `PUT /tenants` | 204 |
-| 对 token `GET /values` | 200（3 租户值读到） |
-
-## 本地冒烟测试（2026-12-11，Mac，无集群）
-
-假 Vault（python stub，login/health/KV read）+ 真驱动二进制（`go build ./cmd/driver`）：
+## 4. 手动验证（不依赖脚本）
 
 ```bash
-go build -o /tmp/bridge-local ./cmd/driver
-head -c 32 /dev/urandom > /tmp/bl-kek.bin        # storage KEK（必填，缺失启动失败）
-echo synthetic-jwt > /tmp/bl-jwt
-echo "local-test-token-123" > /tmp/bl-admin-token
-# bridge-local.yaml: vault.backend + memory storage + adminAddress + adminTokenFile
-/tmp/bridge-local -config /tmp/bridge-local.yaml &
-TOKEN=$(cat /tmp/bl-admin-token)
-curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18092/api/v1/tenants                      # 401
-curl -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer bad" http://127.0.0.1:18092/api/v1/values  # 401
-curl -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18092/api/v1/tenants # 200
-curl -o /dev/null -w '%{http_code}\n' -X PUT -H "Authorization: Bearer $TOKEN" -d @tenants.json http://127.0.0.1:18092/api/v1/tenants # 204
+kubectl -n openshell port-forward pod/openshell-0 19092:9092 &
+TOKEN=$(kubectl -n openshell get secret bridge-admin-token -o jsonpath='{.data.token}' | base64 -d)
+A=http://127.0.0.1:19092
+curl -o /dev/null -w '%{http_code}\n' $A/api/v1/tenants                             # 401
+curl -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer x" $A/api/v1/tenants # 401
+curl -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" $A/api/v1/tenants # 200
+curl -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @../vault-multitenant/config.json $A/api/v1/tenants # 204
+sleep 12; curl -s -H "Authorization: Bearer $TOKEN" $A/api/v1/values                # 3 租户的内存值
+curl -X DELETE -H "Authorization: Bearer $TOKEN" $A/api/v1/tenants/demo-rt-2        # 204, 值消失
 ```
 
-结果：401 / 401 / 200 / 204，与集群一致。注意 KEK 文件缺失时驱动直接启动失败
-（`invalid credential encryption key`）——这是 fail-closed 设计的一部分。
+## 5. 跨 workspace 越权测试
 
-测试套件（本机全绿）：`go test ./...`（12 包）、`-race`（tenants/config）、
-`go test -tags integration ./tests/`。
+```bash
+bash cross-workspace-test.sh    # 前置条件见脚本头部注释
+```
+
+原理：**Vault 角色 policy 故意放开两个 demo 前缀**（Vault 层不设防），
+越权拦截只能靠 bridge 的 workspace 前缀强制。期望：
+
+- 各 workspace 存自己 onboarded 的 key → `Created provider`
+- A 存 B 的 key / B 存 A 的 key → `outside the workspace's onboarded prefixes`
+- 两个 sandbox（xs1/xs2）Ready 且 `HCV_TOKEN` 已注入
+- 网关日志出现 `StoreCredential PermissionDenied` 留痕
+
+已知边界（设计如此）：**未 onboard 的 workspace 不受前缀限制**，只受全局
+`allowedPrefixes` 约束——生产上全局 allowlist 应只放本进程该管的路径。
+env 注入的是惰性解析句柄（`openshell:resolve:env:...`），真实值首次使用时
+经网关解析，解析同样过 workspace 检查。
+
+## 6. 发布到 Docker Hub（可选）
+
+```bash
+ssh $BUILD_HOST 'cd /tmp/im-docker && cp /tmp/bridge-im3-amd64 bridge-im-amd64 \
+  && docker build -q -t laiks/openshell-credential-bridge:im-3 . \
+  && docker push laiks/openshell-credential-bridge:im-3'   # TLS 超时就重试
+```
+
+镜像记录：
+
+| Tag | 内容 |
+|---|---|
+| `docker.io/laiks/openshell-credential-bridge:im-3` | **当前**：main `fc29d14`（含 #15 vuln/fmt 修复），digest `sha256:2c57e85a…` |
+| `192.168.5.221:5000/credential-bridge-go:im-3` | 同内容本地 registry 副本（集群在用） |
+| `im-2` / `im-1` | 历史版本（im-2 无 #15 修复；im-1 无管理 API 鉴权） |
+
+## 7. 坑（踩过，务必看）
+
+1. **手拼 OCI 镜像必须同步 `config.json` 的 `rootfs.diff_ids`** 为新
+   layer.tar 的 sha256，否则 containerd 复用旧 snapshot → Pod 跑旧二进制，
+   报错还极具迷惑性（`invalid configuration document`）
+2. 管理 API 无 token / 错 token 一律 401；`adminAddress` 配了但
+   `adminTokenFile` 缺失或为空 → **驱动拒绝启动**（fail-closed，日志
+   `admin token file: ...`）
+3. K8s Secret 挂到目录：文件在 `<mountPath>/token`（`--from-literal=token=`
+   的 key 名），cm 里路径要写全
+4. KV v2 读路径必须带 `data/`：`/v1/<mount>/data/<logical>`
+5. Vault role 的 audience 必须与 SA token audience 一致，否则 login 400
+6. `pkill` 会匹配到自己的 ssh 命令行——别在远程命令里用宽泛 pkill
+7. 网关容器里没有 `sh`；`kubectl debug` 的 ephemeral 容器看不到主容器文件
+8. Mac 无法交叉编译 linux/amd64（cgo）；构建一律在 190
+9. 190/本机到 GitHub 的 TLS 经常抖——clone/push 都包重试循环
+10. sandbox exec 是新进程，provider 凭据要走 policy 的 `credential_binding`
+    才注入；新建 workspace 的 ns 需要 `openshell.ai/workspace=true` 标签
+11. `tenant-a-runtime` workspace 自带 CSI 卷依赖 `secret/data/csi/db`，
+    缺了 sandbox 卡 Init（已补种子值，重建集群时要再补）
+12. 网关重启后 memory backend 的 store 清空 → provider handle NotFound，
+    需重新 provider create（生产切 postgres）
+
+## 8. 清理
+
+```bash
+export OPENSHELL_GATEWAY_INSECURE=true
+openshell -g os-tadmin --workspace tenant-a-runtime sandbox delete xs1   # 若还在
+openshell -g os-tadmin --workspace tenant-a-runtime provider delete own  # 若还在
+# Vault 角色恢复窄 policy（测试时临时放开过）:
+#   vault write auth/kubernetes/role/openshell-gateway ... policies=bridge-e2e
+# 管理 API token 轮换: 更新 Secret 后删 pod 滚动
+```
+
+## 9. 历史验证记录
+
+- **2026-12-11 集群验证（im-3, main fc29d14）**：鉴权 401/401/200、PUT 204、
+  values 3 租户、越权双向拒绝、xs1/xs2 Ready —— 全过
+- **本地冒烟（Mac, 假 Vault + 真二进制）**：401/401/200/204，与集群一致；
+  KEK 缺失启动失败（fail-closed）
+- **CI**：Go quality gate + Docker validation 全绿（#15 起）；govulncheck
+  0 漏洞（toolchain go1.26.12、x/net v0.64.0）
+- 早期记录（im-1/im-2 时期）见 git 历史：`b1b1aed`、`0e048e5`、`ba27ee9`
