@@ -72,3 +72,26 @@ bash build-publish-deploy-verify.sh all
 - tenant-a-runtime 自带 CSI vault-inline 卷依赖 `secret/data/csi/db`，缺了会卡
   Init（已补种子值）
 - sandbox exec 是新进程，provider env 走 credential_binding + policy 注入
+
+## 镜像（含管理 API 鉴权，2026-12-11）
+
+| 镜像 | 说明 |
+|---|---|
+| `docker.io/laiks/openshell-credential-bridge:im-2` | **当前**：Identity Manager Phase 1–3 + 管理 API bearer 鉴权（`adminTokenFile`，fail-closed）+ workspace 前缀强制。digest `sha256:a5185a1f0abeb482ec6552726f8bf745f7688aa795491833867e937f526afb04`，190 上构建（CGO sqlite_all），linux/amd64 |
+| `192.168.5.221:5000/credential-bridge-go:im-2` | 同内容，本地 registry 副本（集群实际拉取用，OCI tar `ctr images import` 分发到 vm01/vm02） |
+| `docker.io/laiks/openshell-credential-bridge:im-1` | 上一版：无管理 API 鉴权（已被 im-2 取代，仅留档） |
+
+集群部署 im-2 需要：
+- Secret `openshell/bridge-admin-token`（内容 = `openssl rand -hex 32`），挂到
+  `/etc/credential-bridge/admin-token/token`
+- cm `rust-bridge-config` 的 `server.adminTokenFile: /etc/credential-bridge/admin-token/token`
+
+鉴权实测（im-2）：
+
+| 请求 | 结果 |
+|---|---|
+| 无 token | 401 |
+| 错 token | 401 |
+| 对 token `GET /tenants` | 200 |
+| 对 token `PUT /tenants` | 204 |
+| 对 token `GET /values` | 200（3 租户值读到） |
