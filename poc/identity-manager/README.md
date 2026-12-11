@@ -43,3 +43,32 @@ bash build-publish-deploy-verify.sh all
 - 集群当前 `storage.backend: memory`：gateway pod 重启后租户配置清空，需重新 PUT（脚本 verify 的第 4 步已覆盖该场景）
 - SA JWT 现在经 KEK 密封入库（PR #13 新功能）；memory backend 下无感，切 postgres 后生效
 - 验收通过后：合并 PR #13 → 需要的话再做 Phase 4（driver 侧 `IdentityFor`）
+## 跨 workspace 越权测试（2026-12-11，实测通过）
+
+脚本：`cross-workspace-test.sh`。实测结果：
+
+| 用例 | 期望 | 实测 |
+|---|---|---|
+| tenant-a-runtime 存自己 onboarded 的 key | Created | ✅ |
+| tenant-b-runtime 存自己 onboarded 的 key | Created | ✅ |
+| tenant-a-runtime 存 demo-rt-2（B 的）key | 拒绝 | ✅ `outside the workspace's onboarded prefixes` |
+| tenant-b-runtime 存 demo-rt-1（A 的）key | 拒绝 | ✅ 同上 |
+| xs1（tenant-a-runtime）sandbox | Ready + HCV_TOKEN 注入 | ✅ |
+| xs2（tenant-b-runtime）sandbox | Ready + HCV_TOKEN 注入 | ✅ |
+| 网关日志 | StoreCredential PermissionDenied 留痕 | ✅ |
+
+测试设计要点：**Vault 角色 policy 故意放开两个 demo 前缀**（Vault 层不设防），
+越权拦截完全由 bridge 的 workspace 前缀强制完成——证明防线的独立性。
+
+已知边界（设计如此，文档有写）：
+- **未 onboard 的 workspace 不受限**，只受全局 allowedPrefixes 约束。实测
+  `default` workspace 能存 demo key（因为测试把 demo 前缀加进了全局 allowlist）。
+  生产上全局 allowlist 应只放本进程该管的路径。
+- env 注入的是惰性解析句柄（`openshell:resolve:env:...`），真实值在首次使用时
+  经网关解析，解析同样过 workspace 检查。
+
+踩坑记录：
+- 新建 workspace 的 ns 需要 `openshell.ai/workspace=true` 标签（operator 模式）
+- tenant-a-runtime 自带 CSI vault-inline 卷依赖 `secret/data/csi/db`，缺了会卡
+  Init（已补种子值）
+- sandbox exec 是新进程，provider env 走 credential_binding + policy 注入
