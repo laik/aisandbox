@@ -645,6 +645,7 @@ No such file or directory` 上失败。恢复办法就是它自己的取法：
 - POC3 Gateway（OIDC）：`https://172.22.0.3:31444`；Keycloak：`https://172.22.0.3:31443`
 - 查询手册：[`poc/usage/02-agent-visibility.md`](poc/usage/02-agent-visibility.md)
 - Workspace 手工 demo（对标 NVIDIA `how-it-works/workspaces`）：[`poc/usage/04-workspace-demo.md`](poc/usage/04-workspace-demo.md)
+- OpenCode Web 五步演示（Vault、OCB、创建时上传订单 CSV、Keycloak 访问与分析验收）见 [05-opencode-web.md](poc/usage/05-opencode-web.md)
 
 ---
 

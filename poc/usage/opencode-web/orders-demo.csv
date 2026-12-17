@@ -1,0 +1,6 @@
+order_id,region,status,amount_cny
+A001,华东,paid,120
+A002,华南,paid,80
+A003,华东,cancelled,50
+A004,华北,paid,90
+A005,华东,paid,60

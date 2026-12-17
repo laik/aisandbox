@@ -1,0 +1,28 @@
+{
+  "provider": {
+    "strata": {
+      "name": "Strata",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://192.168.5.190:8080/v1",
+        "apiKey": "{env:OPENAI_API_KEY}"
+      },
+      "models": {
+        "qwen4-35b-a3b": {
+          "name": "Qwen4 35B A3B",
+          "limit": {
+            "context": 32768,
+            "output": 4096
+          }
+        }
+      }
+    }
+  },
+  "model": "strata/qwen4-35b-a3b",
+  "small_model": "strata/qwen4-35b-a3b",
+  "enabled_providers": [
+    "strata"
+  ],
+  "autoupdate": false,
+  "share": "disabled"
+}

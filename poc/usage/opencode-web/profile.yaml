@@ -1,0 +1,21 @@
+id: strata-opencode
+display_name: Strata Local Inference
+description: Local OpenAI-compatible Strata inference API (qwen4-35b-a3b)
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: Strata API key
+    env_vars: [OPENAI_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: 192.168.5.190
+    port: 8080
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries: [/usr/local/bin/opencode, /usr/bin/curl, /usr/local/bin/curl]

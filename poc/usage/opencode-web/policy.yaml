@@ -1,0 +1,30 @@
+version: 1
+
+filesystem_policy:
+  include_workdir: true
+  read_only:
+  - /usr
+  - /lib
+  - /etc
+  - /app
+  - /var/log
+  - /proc/self
+  - /dev/urandom
+  read_write:
+  - /sandbox
+  - /tmp
+  - /dev/null
+  - /dev/pts
+
+landlock:
+  compatibility: best_effort
+
+network_policies:
+  strata:
+    name: Strata local inference API
+    endpoints:
+      - { host: 192.168.5.190, port: 8080, protocol: rest, enforcement: enforce, access: read-write }
+    binaries:
+      - path: /usr/local/bin/opencode
+      - path: /usr/bin/curl
+
