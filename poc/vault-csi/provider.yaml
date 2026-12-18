@@ -1,0 +1,16 @@
+global:
+  externalVaultAddr: "https://vault.example.com"
+server:
+  enabled: false
+  serviceAccount:
+    create: false
+  authDelegator:
+    enabled: false
+injector:
+  enabled: false
+csi:
+  enabled: true
+  image:
+    tag: "1.7.4"
+  agent:
+    enabled: false

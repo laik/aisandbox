@@ -1,0 +1,48 @@
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: vault-token
+  namespace: team-a
+spec:
+  provider: vault
+  parameters:
+    vaultAddress: "https://vault.example.com"
+    vaultAuthMountPath: "kubernetes"
+    roleName: "team-a-reader"
+    audience: "vault"
+    objects: |
+      - objectName: service-token
+        secretPath: "secret/data/team-a/service"
+        secretKey: "token"
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: team-a-vault-token
+spec:
+  storageClassName: ""
+  capacity: {storage: 1Mi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  claimRef: {namespace: "team-a", name: "vault-files"}
+  csi:
+    driver: secrets-store.csi.k8s.io
+    volumeHandle: "team-a-vault-token"
+    readOnly: true
+    volumeAttributes:
+      secretProviderClass: "vault-token"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vault-files
+  namespace: team-a
+  labels:
+    openshell.ai/sandbox-attachable: "true"
+    openshell.ai/sandbox-attachable-workspace: "team-a"
+spec:
+  storageClassName: ""
+  volumeName: team-a-vault-token
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Mi}

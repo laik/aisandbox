@@ -1,25 +1,39 @@
-# Mount a Vault field as a file in staging
+# Mount one Vault file in an OpenShell sandbox
 
-**Where should the file appear?** Pick one row. Follow [steps 1–4 in the Helm installation guide](INSTALL.md), then open just the guide in that row.
+Read the Vault KV v2 field `token` from `secret/data/team-a/service` as **`/etc/vault-secrets/service-token`**. Run the commands from `poc/vault-csi`.
 
-| Goal | Where the file appears | Finish here |
-| --- | --- | --- |
-| My agent opens a certificate or configuration file by path | Inside the sandbox at `/etc/vault-secrets/service-token` | [A. Mount a sandbox file](sandbox-files.md) |
-| My OpenShell provider uses an `hcv:` credential | Inside the Gateway Pod's OCB container only | [B. Read a mounted file through OCB](gateway-files.md) |
+## 1. Install once per cluster
 
-**Start here:** [Install CSI and verify a test file](INSTALL.md). Use the commands in the guide. The numbered manifests and login script in this folder are older lab examples and are unnecessary for staging.
+**Already installed? Skip to step 2.** The cluster needs both the Secrets Store CSI Driver with `Persistent` support and the Vault CSI provider. [Install missing components with Helm](INSTALL.md).
 
-After the test passes, follow [Certificates and agent configuration](vault-file-formats.md).
+## 2. Prepare the file once per workspace
 
-**Other setups.** See [Vault Agent files](https://github.com/AIAgentRuntime/openshell-credential-bridge/blob/90bedcd7fd5515cca2f371a35c4df559bb7cbec5/docs/advanced.md#mounted-credential-files) or the [workspace broker](https://github.com/AIAgentRuntime/openshell-credential-bridge/blob/90bedcd7fd5515cca2f371a35c4df559bb7cbec5/charts/openshell-credential-bridge/README.md) for per-workspace Vault roles without CSI. A provider credential, including a decoded PEM, never creates a sandbox file.
+Ask your Vault owner to grant the sandbox Pod's service account in its runtime namespace read access to the test document through Kubernetes auth. You need no Vault admin token. The Gateway must allow driver configuration (`server.drivers.kubernetes.allowDriverConfig=true`).
 
-## Who does what?
+Have the platform administrator edit [mount.yaml](mount.yaml) and run the commands below. Replace `https://vault.example.com`, `team-a-reader`, the secret path and field. Check the auth mount and audience with the Vault owner. Replace `team-a` with the runtime namespace in the namespace fields and use a unique PV name and handle. The workspace label must match the OpenShell workspace name.
 
-| Person | Task |
-| --- | --- |
-| Workspace user | Choose the target, create the test sandbox or provider, then check the result. |
-| Vault owner | Bind a read-only role to the consuming account, create the test field and rotate it once. |
-| Cluster administrator | Check or install CSI, approve the volume and run the probe. |
-| Gateway operator | Review Helm changes and verify provider reads over mTLS for route B. |
+```bash
+kubectl create -f mount.yaml
+kubectl -n team-a get pvc vault-files
+```
 
-If your account only has read access, share the relevant steps with the owners. You do not need a Vault admin token.
+Wait for `Bound`. This creates the Vault field mapping and a read-only volume claim. The claim uses `ReadWriteOnce`. Stop the previous sandbox before reusing it on another node.
+
+## 3. Create a sandbox and check the file
+
+Sign in to your Gateway. Replace `team-a` with your workspace name. [driver.json](driver.json) mounts the claim in the agent container.
+
+```bash
+openshell --workspace team-a sandbox create --name vault-demo \
+  --from nvcr.io/nvidia/base/ubuntu:24.04 --detach \
+  --driver-config-json "$(cat driver.json)"
+```
+
+Once the sandbox is running, check the file without printing its contents.
+
+```bash
+openshell --workspace team-a sandbox exec -n vault-demo -- \
+  sh -ec 'f=/etc/vault-secrets/service-token; test -r "$f"; test -s "$f"; test ! -w "$f"; echo PASS'
+```
+
+`PASS` means the agent can read a nonempty file and cannot write to it. For the next sandbox, repeat only step 3 with a new name.
