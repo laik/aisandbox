@@ -1,0 +1,11 @@
+{
+  "kubernetes": {
+    "volumes": [{
+      "name": "vault",
+      "persistent_volume_claim": {"claim_name": "vault-files", "read_only": true}
+    }],
+    "containers": {"agent": {"volume_mounts": [{
+      "name": "vault", "mount_path": "/etc/vault-secrets", "read_only": true
+    }]}}
+  }
+}
