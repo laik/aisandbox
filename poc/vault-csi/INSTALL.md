@@ -1,257 +1,298 @@
-# Vault-CSI + OpenShell Gateway 安装明细（k8s-221）
+# Install Vault CSI and verify a test file
 
-> 目标：Vault KV → secrets-store-csi-driver + vault-csi-provider → 静态 CSI PV/PVC →
-> OpenShell sandbox（路 A，纯原生 driver-config）。判定依据与坑见 `README.md`。
-> 环境：vm01（192.168.5.221，control-plane）/ vm02（192.168.5.222），K8s v1.37.2，containerd 2.4.2。
-> 本地 kubectl context `k8s-221`，helm 从 Mac 跑。本文步骤 2026-11-23 实跑通过（evidence 在同目录）。
->
-> **当前集群状态（2026-11-26 核对）**：driver/provider/SPC/PV/PVC 都已装好，
-> gateway `allowDriverConfig: true` 已开（openshell release rev 53）。
-> 本文既是重装手册，也是现有环境的核对清单；已存在的步骤跳过即可。
-> 注意：`secrets-store` helm release 目前是 **failed** 状态（rev 4，一次 `--reuse-values`
-> upgrade 撞上 immutable CSIDriver 所致）——driver 本体运行正常，但下次 upgrade 前先处理（见 §3）。
+Choose [route A or B](README.md) first. Keep this terminal open through verification and cleanup.
 
----
+## 1. Identify the target
 
-## 0. 前置
+Before you start, check that you have the following.
+
+- An existing OpenShell Kubernetes Gateway, an accessible workspace and Vault KV v2. The examples target OpenShell 0.1.11.
+- Bash, Helm 3, kubectl, jq, [yq v4](https://github.com/mikefarah/yq) and a signed-in OpenShell CLI.
+- For route B, Git, OpenSSL, [grpcurl](https://github.com/fullstorydev/grpcurl) and an authorized Gateway operator for the final read.
+
+Run each block separately in **one Bash session**. If a check fails, fix that step before continuing.
 
 ```bash
-# Mac 上
-kubectl --context k8s-221 get nodes        # vm01 / vm02 都 Ready
-helm --kube-context k8s-221 list -A        # openshell / gatekeeper / secrets-store
+kubectl config current-context
+helm version --short
+helm list -A
+kubectl get deployment,statefulset -A
+kubectl api-resources --api-group=agents.x-k8s.io
+openshell gateway list
 ```
 
-- 两节点从 docker.io / registry.k8s.io 拉镜像常被中间设备打断
-  （`x509: certificate is valid for *.facebook.com` / `connection reset`）。
-  **先做 §1 镜像预导入，再装 chart**，否则 DS 会卡在 ImagePullBackOff。
-- Vault dev 已在 ns `vault-demo`（Deployment `vault`，root token `root`，
-  svc `vault` ClusterIP 10.103.125.108:8200）。dev 模式内存存储：**Pod 重建后 KV 全丢，
-  要重跑 §2.2 种子**。没有 Vault 时按 §2.1 装。
+Confirm the intended context and an installed Agent Sandbox controller with its Sandbox API. If you cannot list all namespaces, ask the operator for the release details.
 
-## 1. 镜像预导入（两个节点都要）
+Replace the values on the right. `WS` is the OpenShell workspace. `RUNTIME_NS` is the namespace where its workload Pods run. They may differ. Use a dedicated staging workspace with synthetic data.
 
 ```bash
-# Mac 上（crane 走本地网络拉，绕开节点上的中间设备）
-mkdir -p /tmp/csi-images && cd /tmp/csi-images
-crane pull registry.k8s.io/csi-secrets-store/driver:v1.6.2            driver.tar
-crane pull registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0 registrar.tar
-crane pull registry.k8s.io/sig-storage/livenessprobe:v2.18.0          liveness.tar
-crane pull hashicorp/vault-csi-provider:1.7.4                         provider.tar
-
-for h in 192.168.5.221 192.168.5.222; do
-  scp -O *.tar root@$h:/tmp/
-  ssh root@$h 'for f in /tmp/*.tar; do ctr -n k8s.io images import "$f"; done'
-done
+export ROUTE=A                    # A = sandbox, B = Gateway
+export GW=staging                 # CLI gateway alias
+export GW_NS=openshell            # Gateway namespace
+export RELEASE=openshell          # Gateway Helm release
+export KIND=statefulset           # or deployment
+export WORKLOAD=openshell         # Kubernetes workload name
+export GW_CONTAINER=openshell-gateway
+export AGENT_IMAGE=nvcr.io/nvidia/base/ubuntu:24.04
+export GW_CHART=oci://quay.io/ai-openshell/charts/openshell
+export GW_VERSION=0.1.11          # match your installed chart
+export WS=team-a
+export RUNTIME_NS=team-a
+export CSI_NS=secrets-store
+umask 077
+export WORK=$(mktemp -d)
+echo "$WORK"
+case "$ROUTE" in A|B) echo "Selected $ROUTE" ;; *) echo "Stop and set ROUTE to A or B" ;; esac
+helm status "$RELEASE" -n "$GW_NS"
+helm history "$RELEASE" -n "$GW_NS"
+kubectl -n "$GW_NS" get "$KIND/$WORKLOAD" \
+  -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'
+openshell --gateway "$GW" --workspace "$WS" provider list
 ```
 
-注意 `ctr -n k8s.io`（kubelet 用的 namespace），导入后 `crictl images | grep -E 'driver|provider'` 核对。
-chart 里 imagePullPolicy 默认 IfNotPresent，本地有就不会再去拉。
+Record the current Gateway revision for rollback. Use the original chart source, version, values and any required post-renderer on every upgrade. If the release is managed by GitOps, apply the same changes to its source. An upgrade can restart Gateway.
 
-## 2. Vault（已有则跳到 2.2）
+**Find the identity that will read Vault.** For A, use an existing disposable sandbox in the target workspace. Use the same image and settings you plan to use for the mount.
 
-### 2.1 dev Vault（仅 POC；生产按 openshell4/production 约定）
+**Route A only, if you need a new test sandbox.** Skip this command for B.
 
 ```bash
-kubectl create namespace vault-demo
-kubectl apply -f - <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: vault, namespace: vault-demo}
-spec:
-  replicas: 1
-  selector: {matchLabels: {app: vault}}
-  template:
-    metadata: {labels: {app: vault}}
-    spec:
-      containers:
-        - name: vault
-          image: hashicorp/vault:1.20.1
-          args: ["server","-dev","-dev-root-token-id=root","-dev-listen-address=0.0.0.0:8200"]
-          env: [{name: VAULT_DISABLE_MLOCK, value: "true"}]
-          ports: [{containerPort: 8200, name: http}]
-          readinessProbe: {httpGet: {path: /v1/sys/health, port: 8200}, initialDelaySeconds: 3}
-          resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 400Mi}}
----
-apiVersion: v1
-kind: Service
-metadata: {name: vault, namespace: vault-demo}
-spec:
-  selector: {app: vault}
-  ports: [{name: http, port: 8200, targetPort: 8200}]
-EOF
-kubectl --context k8s-221 -n vault-demo wait --for=condition=Ready pod -l app=vault --timeout=120s
+openshell --gateway "$GW" --workspace "$WS" sandbox create \
+  --name files-discovery --from "$AGENT_IMAGE" --detach
 ```
 
-### 2.2 种子 KV（Vault Pod 每次重建后都要重跑）
+**Both routes.** Identify the service account below. For A, choose the workload Pod that belongs to your test sandbox.
 
 ```bash
-kubectl --context k8s-221 -n vault-demo exec deploy/vault -- sh -c '
-  export VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root
-  vault kv put secret/csi/db url="postgres://demo-app:CSI-v1-DEMO@db.tenant-a.svc:5432/app"'
+if [ "$ROUTE" = A ]; then
+  export NS="$RUNTIME_NS"
+  kubectl -n "$NS" get pods -l openshell.ai/boundary-role=workload \
+    -o custom-columns=NAME:.metadata.name,ACCOUNT:.spec.serviceAccountName
+  read -r -p 'Workload Pod name (not the supervisor): ' SOURCE_POD
+  export SA=$(kubectl -n "$NS" get pod "$SOURCE_POD" -o jsonpath='{.spec.serviceAccountName}')
+else
+  export NS="$GW_NS"
+  export SA=$(kubectl -n "$NS" get "$KIND/$WORKLOAD" -o jsonpath='{.spec.template.spec.serviceAccountName}')
+fi
+echo "Vault must trust $NS / $SA"
+kubectl -n "$NS" get serviceaccount "$SA"
 ```
 
-dev 模式自带 KV v2 挂在 `secret/`。provider 里路径要写 **`secret/data/csi/db`**（带 `data/`），
-写 `secret/csi/db` 是 404。
+Stop if the account is missing, changes for every Pod, or is shared with workloads that must not see the file. Ask the platform owner for a stable, isolated identity.
 
-## 3. secrets-store-csi-driver（helm）
+A CSI mount uses the **consuming Pod's service account**. The Vault provider can request a Pod-bound JWT even when automatic token mounting is disabled. Do not put a Vault token in a Pod, Helm values or the provider DaemonSet.
+
+## 2. Ask the Vault team for one test field
+
+Use this example as a request. You only need Kubernetes login and read permission. The Vault team prepares and later rotates the test value.
+
+| Item | Example |
+| --- | --- |
+| Vault endpoint reachable from provider Pods | `https://vault.example.com:8200` |
+| Kubernetes auth mount, role and audience | `kubernetes`, `team-a-files`, `vault` |
+| Role binding | Exact namespace and service account from step 1 |
+| KV v2 read permission | `path "secret/data/tenant-a/service" { capabilities = ["read"] }` |
+| Field and initial test text | `token` containing exactly `stg-file-v1` with no newline |
+| Second test text, only during rotation | `stg-file-v2` |
+
+Use a dedicated document. Vault authorizes the whole document. For a certificate use **PEM text**, including its header, footer and line breaks. By default CSI writes the field as supplied. Use the synthetic test first, then [adapt it to a PEM certificate or agent configuration](vault-file-formats.md).
+
+```bash
+export VAULT_URL=https://vault.example.com:8200
+export AUTH_MOUNT=kubernetes
+export VAULT_ROLE=team-a-files
+export AUDIENCE=vault
+export MOUNT=secret
+export DOC=tenant-a/service
+export FIELD=token
+export SPC=tenant-a-bridge-credentials
+export KV_PATH="$MOUNT/data/$DOC"
+echo "Vault API path /v1/$KV_PATH"
+echo "Provider reference hcv:$KV_PATH#$FIELD"
+```
+
+For `/v1/global/kv/data/team/app`, use `MOUNT=global/kv` and `DOC=team/app` if the Vault team confirms that mount. Recompute `KV_PATH` after changes. Set a Vault Enterprise namespace separately in step 4.
+
+## 3. Check or install the CSI components
+
+The CSI driver mounts the directory. The Vault provider fetches the field. Both run on the nodes and usually belong to the cluster team.
+
+```bash
+kubectl get csidriver secrets-store.csi.k8s.io --ignore-not-found -o yaml
+kubectl get crd secretproviderclasses.secrets-store.csi.x-k8s.io --ignore-not-found
+kubectl get daemonset -A | awk '/secrets-store|vault-csi/'
+```
+
+| What you see | What to do |
+| --- | --- |
+| Driver and provider already installed | Check the settings below, then go to [step 4](#4-prove-a-plain-pod-can-read-the-field). |
+| Neither installed | Ask the cluster administrator to follow the Helm steps below. |
+| Only one installed | Have the administrator install only the missing component. |
+
+Check the existing installation with your platform team.
+
+- Both DaemonSets must be ready on the target nodes.
+- The provider must authenticate as the consuming Pod. A static provider token would invalidate this check.
+- Route A needs `Persistent` in `spec.volumeLifecycleModes`. Route B needs `Ephemeral`. The plain Pod probe also uses `Ephemeral`.
+- Rotation needs `requiresRepublish: true` and driver rotation enabled.
+
+**Do not delete a shared CSIDriver** to change its immutable modes. Ask the cluster owner for a supported installation or use the [inline alternative](sandbox-files.md#inline-alternative) for A.
+
+### New cluster only
+
+Only a platform administrator should run this section. Use a dedicated namespace approved for privileged CSI workloads. Install only missing components. The default driver chart advertises only `Ephemeral`. For A this example adds `Persistent` at initial install, as a staging compatibility option. Confirm your platform supports static CSI volumes before using it.
 
 ```bash
 helm repo add csi-secrets-store https://kubernetes-sigs.github.io/secrets-store-csi-driver/charts
-helm --kube-context k8s-221 install secrets-store csi-secrets-store/secrets-store-csi-driver \
-  --version 1.6.2 -n secrets-store --create-namespace \
-  --set enableSecretRotation=true \
-  --set rotationPollInterval=30s
+helm repo add hashicorp https://helm.releases.hashicorp.com
+helm repo update
+# Skip this line if the platform owner already provisioned the namespace.
+kubectl create namespace "$CSI_NS"
+cat > "$WORK/csi-modes" <<'SH'
+#!/usr/bin/env bash
+set -eu
+yq '(. | select(.kind == "CSIDriver" and .metadata.name == "secrets-store.csi.k8s.io") | .spec.volumeLifecycleModes) = ["Ephemeral", "Persistent"]' -
+SH
+chmod +x "$WORK/csi-modes"
+CSI_ARGS=()
+if [ "$ROUTE" = A ]; then CSI_ARGS=(--post-renderer "$WORK/csi-modes"); fi
+helm install secrets-store csi-secrets-store/secrets-store-csi-driver \
+  -n "$CSI_NS" --version 1.6.2 --set enableSecretRotation=true \
+  --set rotationPollInterval=30s "${CSI_ARGS[@]}" --wait --timeout 5m
 ```
 
-- `enableSecretRotation=true` + `rotationPollInterval=30s` → 不重启沙箱轮转（实测 ~25s 传播）。
-- ns `secrets-store` 需要 privileged PSA（`10-provider.yaml` 里带 Namespace 定义；
-  若 helm 先建了 ns，补标签：
-  `kubectl label ns secrets-store pod-security.kubernetes.io/enforce=privileged --overwrite`）。
-- **现有 release 是 failed 状态**：重装/升级前先
-  `helm --kube-context k8s-221 uninstall secrets-store -n secrets-store`
-  （CRD 和手工建的 CSIDriver 不会被删，DS 会重建，沙箱挂载短暂中断）。
-  升级时**不要指望 helm 改 CSIDriver**——它 immutable，chart 渲染出不同 spec 会让整个 release 失败（已踩）。
-
-## 4. CSIDriver 补 `Persistent`（路 A 的硬前置）
-
-chart 只声明 `Ephemeral`；kubelet 挂静态 PV 时报
-`volume mode "Persistent" not supported by driver`。`volumeLifecycleModes` immutable，
-patch 会被拒，只能删了重建：
+If you used the post-renderer, save it outside the temporary directory and reuse it for future upgrades. Install the provider for the **existing** Vault server. This example assumes a CA already trusted by the provider. For a private CA, include the optional CA block below before the Helm install.
 
 ```bash
-kubectl --context k8s-221 delete csidriver secrets-store.csi.k8s.io
-kubectl --context k8s-221 apply -f - <<'EOF'
-apiVersion: storage.k8s.io/v1
-kind: CSIDriver
-metadata: {name: secrets-store.csi.k8s.io}
-spec:
-  attachRequired: false
-  podInfoOnMount: true
-  requiresRepublish: true          # 轮转重挂必需；手工建时 chart 不会替你补
-  volumeLifecycleModes: [Ephemeral, Persistent]
+cat > "$WORK/provider.yaml" <<EOF
+global:
+  externalVaultAddr: "$VAULT_URL"
+server:
+  enabled: false
+  serviceAccount:
+    create: false
+  authDelegator:
+    enabled: false
+injector:
+  enabled: false
+csi:
+  enabled: true
+  image:
+    tag: "1.7.4"
+  agent:
+    enabled: false
 EOF
 ```
 
-删建之间节点上已有挂载不受影响（CSIDriver 对象只在 attach/mount 决策时读）。
-要固化就把 CSIDriver 从 release 里拆出来由平台自管（README §6.3）。
-
-## 5. vault-csi-provider（DaemonSet，不是 sidecar）
+Only for a private CA, run this block. Use the public CA certificate, never a private key.
 
 ```bash
-kubectl --context k8s-221 apply -f 10-provider.yaml
-kubectl --context k8s-221 -n secrets-store rollout status ds/vault-csi-provider
+kubectl -n "$CSI_NS" create configmap files-vault-ca --from-file=ca.crt=./ca.crt
+cat >> "$WORK/provider.yaml" <<'EOF'
+  volumes:
+    - name: vault-ca
+      configMap: {name: files-vault-ca}
+  volumeMounts:
+    - name: vault-ca
+      mountPath: /etc/vault-ca
+      readOnly: true
+EOF
+export PROVIDER_CA=/etc/vault-ca/ca.crt
 ```
-
-要点（都在 yaml 注释里）：
-- socket 必须叫 **`vault.sock`**（driver v1.6.2 只认 `<provider>.sock`；`provider-vault.sock` → `provider not found`）。
-- `hostNetwork: true` + `tolerations: [{operator: Exists}]`（vm01 是 NoSchedule control-plane，
-  不加 toleration 就只有 vm02 有 provider，沙箱调度到 vm01 就挂不上）。
-- 身份：POC 用 `VAULT_TOKEN=root` 放在 provider 自己（DS 环境里），**沙箱内零凭据**。
-  生产换 provider 侧 AppRole/K8s auth + 每租户 role。
-- HMAC RBAC（Role/RoleBinding 在同一 yaml）：缺了会
-  `Error generating HMAC key … Mounted secrets will not be assigned a version`，轮转版本号没了。
-- **hostNetwork 的 DNS 坑**：默认 dnsPolicy 下 provider 解析不了集群 svc 名，
-  所以 SPC 的 `vaultAddress` 用 ClusterIP（§6）。想用 `vault.vault-demo.svc` 域名，
-  给 DS 加 `dnsPolicy: ClusterFirstWithHostNet`（未实测，ClusterIP 是已验证路径；
-  代价是 Vault svc 重建换 IP 后要改 SPC）。
-
-## 6. SPC + 静态 PV + 带批准标签的 PVC
 
 ```bash
-kubectl --context k8s-221 apply -f 30-vault-pvc.yaml
-kubectl --context k8s-221 -n tenant-a-runtime get pvc vault-csi-pvc   # Bound
+helm install vault-provider hashicorp/vault --version 0.32.0 \
+  -n "$CSI_NS" -f "$WORK/provider.yaml" --wait --timeout 5m
+kubectl -n "$CSI_NS" get daemonsets
+kubectl get csidriver secrets-store.csi.k8s.io -o yaml
 ```
 
-- `30-vault-pvc.yaml` 里 `vaultAddress: http://10.103.125.108:8200` 是 Vault svc 的 ClusterIP，
-  重装 Vault 后核对：`kubectl -n vault-demo get svc vault`。
-- PVC 两个标签是 **gateway resource admission 亲自查的**（不是只靠 Gatekeeper）：
-  `openshell.ai/sandbox-attachable=true` + `openshell.ai/sandbox-attachable-workspace=tenant-a-runtime`。
-  换 workspace 就换第二个标签值。PV 是集群级对象，不需要标签。
-- 静态绑定三件套：PV `storageClassName: ""` + `claimRef` 钉死 PVC；PVC `volumeName` 钉死 PV；
-  `volumeHandle` 全集群唯一。PV reclaimPolicy=Retain，清场要单独删 PV。
-- 同文件里的 `csi-pvc-ctl` Pod 是普通 Pod 正向对照（C0b），可先跑它确认 CSI 链路本身健康，
-  再进沙箱——失败时能把"CSI 坏了"和"OpenShell 拒了"分开。
+Expect ready counts to match desired counts. The [Vault provider](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/csi) needs access to Kubernetes TokenRequest or an appropriate token supplied by CSI. Keep the provider's Helm RBAC under platform control.
 
-## 7. 配置 OpenShell gateway
+## 4. Prove a plain Pod can read the field
 
-### 7.1 开 `allow_driver_config`（默认 false；当前已开，核对即可）
+A SecretProviderClass tells the node which Vault field to fetch. Create it in the consuming Pod's namespace. For an existing provider with a private CA, set `PROVIDER_CA` to its **in-container** CA path. Set `VAULT_ENTERPRISE_NS` only if required.
 
 ```bash
-helm --kube-context k8s-221 get values openshell -n openshell | grep -A2 allowDriverConfig
-# 期望：allowDriverConfig: true
+cat > "$WORK/spc.yaml" <<EOF
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: $SPC
+spec:
+  provider: vault
+  parameters:
+    vaultAddress: "$VAULT_URL"
+    vaultAuthMountPath: "$AUTH_MOUNT"
+    roleName: "$VAULT_ROLE"
+    audience: "$AUDIENCE"
+    objects: |
+      - objectName: service-token
+        secretPath: "$KV_PATH"
+        secretKey: "$FIELD"
+EOF
+if [ -n "${PROVIDER_CA:-}" ]; then
+  yq -i '.spec.parameters.vaultCACertPath = strenv(PROVIDER_CA)' "$WORK/spc.yaml"
+fi
+if [ -n "${VAULT_ENTERPRISE_NS:-}" ]; then
+  yq -i '.spec.parameters.vaultNamespace = strenv(VAULT_ENTERPRISE_NS)' "$WORK/spc.yaml"
+fi
+kubectl -n "$NS" create -f "$WORK/spc.yaml"
 ```
 
-没有则：
+Use an approved diagnostic image with `sh`, `cmp` and `sleep`. Only an operator authorized to run a Pod with this service account should do this. If namespace policy forbids a probe Pod, have the platform operator perform the check.
 
 ```bash
-helm --kube-context k8s-221 get values openshell -n openshell -o yaml > /tmp/cur.yaml
-printf 'server:\n  drivers:\n    kubernetes:\n      allowDriverConfig: true\n' > /tmp/dc.yaml
-helm --kube-context k8s-221 upgrade openshell oci://ghcr.io/nvidia/openshell/helm-chart \
-  --version 0.1.7 -n openshell -f /tmp/cur.yaml -f /tmp/dc.yaml
+kubectl -n "$NS" create -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: vault-file-check
+spec:
+  serviceAccountName: $SA
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: busybox:1.37
+      command: ["sleep", "900"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      volumeMounts:
+        - {name: files, mountPath: /check, readOnly: true}
+  volumes:
+    - name: files
+      csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: $SPC
+EOF
+kubectl -n "$NS" wait --for=condition=Ready pod/vault-file-check --timeout=2m
+kubectl -n "$NS" exec vault-file-check -- sh -ec \
+  'printf %s stg-file-v1 | cmp - /check/service-token && echo PASS'
 ```
 
-**helm upgrade 后必查 mTLS 证书链**（本集群踩过的 CA split-brain）：
-`openshell-client-tls` 的客户端证书 AKI 必须等于 `openshell-server-tls` **ca.crt** 的 SKI；
-不等就 force reissue Certificate `openshell-client` 并刷新 CLI mtls 目录。
-信任锚分发用 `openshell-ca-tls` 的 **tls.crt**（不是它的 ca.crt key，那是旧 CA）。
+Expect `PASS`. The check compares every byte without printing the field. If it fails, inspect `kubectl -n "$NS" describe pod vault-file-check` before touching OpenShell.
 
-### 7.2 这个开关的边界
+| Symptom | Check first |
+| --- | --- |
+| Provider not found | Same node, shared provider directory and `vault.sock` |
+| Login denied | Auth mount, role, Pod account, namespace, JWT audience and TokenRequest permissions |
+| Login succeeds but read returns 403 | Exact KV v2 policy including `data/` |
+| 404 or missing field | Mount, path and field spelling. Omit `/v1/` from `secretPath` |
+| TLS or DNS error | Provider network, CA path and certificate hostname |
+| File exists but comparison fails | Extra newline, Base64 text, or unreadable file for UID 65532 |
 
-- gateway 级（不是 per-workspace/per-user）：开了之后所有 workspace 都能用 driver-config，
-  但能挂哪些 PVC 仍由批准标签 + workspace 匹配管（`resource_admission.rs`）。
-- driver-config 卷闭集只有 `persistent_volume_claim`（+ emptyDir/downwardAPI/gateway 私有 Secret）；
-  写 `csi`/`configMap`/`secret` 直接 `unknown field` 拒。
-- 用户自己的数据盘走**同一个开关同一个数组**：平台建 PVC 打同款标签，
-  driver-config `volumes` 里加第二个条目即可，与密钥 PVC 共存。
-
-### 7.3 CLI 登录（Keycloak token TTL 30 min，跑一半会过期）
+Remove only the probe. Keep the class and the current shell.
 
 ```bash
-bash 00-login.sh os-tadmin        # 非交互刷新；profile 须已 openshell gateway add
-openshell -g os-tadmin whoami
+kubectl -n "$NS" delete pod vault-file-check
 ```
 
-## 8. 端到端验证
-
-```bash
-WS=tenant-a-runtime
-DC='{"kubernetes":{"volumes":[{"name":"vault","persistent_volume_claim":{"claim_name":"vault-csi-pvc","read_only":true}}],"containers":{"agent":{"volume_mounts":[{"name":"vault","mount_path":"/etc/vault-secrets","read_only":true}]}}}}'
-
-openshell -g os-tadmin --workspace $WS sandbox create --name vcsi-install-check \
-  --from nvcr.io/nvidia/base/ubuntu:24.04 --cpu 50m --memory 64Mi \
-  --detach --restart-policy never --driver-config-json "$DC"
-
-openshell -g os-tadmin --workspace $WS sandbox exec vcsi-install-check -- cat /etc/vault-secrets/database-url
-# 期望：postgres://demo-app:CSI-v1-DEMO@...
-
-# 轮转（不重启沙箱，~25s 内新值）
-kubectl --context k8s-221 -n vault-demo exec deploy/vault -- sh -c '
-  export VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root
-  vault kv put secret/csi/db url="postgres://demo-app:CSI-v2-ROTATED@db.tenant-a.svc:5432/app"'
-sleep 30
-openshell -g os-tadmin --workspace $WS sandbox exec vcsi-install-check -- cat /etc/vault-secrets/database-url
-# 期望：CSI-v2-ROTATED
-
-# 沙箱内零凭据
-openshell -g os-tadmin --workspace $WS sandbox exec vcsi-install-check -- sh -c 'env | grep -ic vault'   # 0
-```
-
-- 挂 `/etc/...` 在 policy 基线内，不用改 policy；挂基线外路径（如 `/vault/secrets`）
-  必须 **create 时** `--policy 60-policy-vault-path.yaml`，或 `policy set` + `stop`/`start`（热更新不开路径）。
-- 挂载用目录，**不要 subPath**（轮转是 `..data` 原子换链，subPath 钉旧 inode）。
-- 清场：`sandbox delete vcsi-install-check`；全清见 README §4 末尾。
-
-## 9. 故障速查
-
-| 症状 | 原因 | 修法 |
-| --- | --- | --- |
-| `provider not found` | socket 名不是 `vault.sock` | §5 |
-| `volume mode "Persistent" not supported` | CSIDriver 只有 Ephemeral | §4 删重建 |
-| 挂上但文件 404 / 空 | secretPath 少 `data/`；或 Vault Pod 重建后 KV 丢了 | §2.2 |
-| `Error generating HMAC key` | provider 缺 secrets RBAC | §5（10-provider.yaml 自带） |
-| 沙箱建不出：`unsupported external resource attachment` | PVC 缺批准标签 / workspace 不匹配；或 CR 里出现 csi 卷 | §6 / 路 B 用 Pod 级 Assign |
-| `sandbox driver config is disabled` | gateway 没开 allowDriverConfig | §7.1 |
-| 某节点上的沙箱挂不上 | 该节点没 provider（toleration）或镜像没导入 | §1 / §5 |
-| helm upgrade 后 CLI `unknown ca` | 客户端证书还是旧 CA 签的 | §7.1 证书核对 |
-| `Permission denied`（文件在但读不了） | sandbox policy 路径没放行 | create 时 --policy，或 set+stop/start |
-| exec 报 token 过期 | Keycloak 30 min TTL | `bash 00-login.sh` |
+Continue to **[A. Sandbox file](sandbox-files.md)** or **[B. Gateway credential](gateway-files.md)**.
