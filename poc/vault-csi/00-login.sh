@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
-# 刷新 os-tadmin 的 OIDC token（Keycloak 里这个 realm 的 token TTL 只有 30 分钟，
-# 跑 POC 中途会过期，所以每次调用前重取一次；等价于 `openshell gateway login`，但非交互）。
-# 用法: bash 00-login.sh [profile=user]
+# Legacy lab helper only. For staging, use openshell gateway login.
 set -uo pipefail
-PROF=${1:-os-tadmin}
-ISS=${ISS:-https://192.168.5.221:31443/realms/aisanbox}
-USER=${2:-tadmin}
-PASS=${PASS:-poc3pass}
+PROF=${1:?Supply a gateway profile}
+ISS=${ISS:?Set ISS to your OIDC issuer URL}
+USER=${2:?Supply a username}
+PASS=${PASS:?Set PASS for this lab account}
 F=$HOME/.config/openshell/gateways/$PROF/oidc_token.json
-[ -d "$(dirname "$F")" ] || { echo "没有 gateway profile $PROF（先 openshell gateway add）"; exit 1; }
-curl -sk -X POST "$ISS/protocol/openid-connect/token" \
+[ -d "$(dirname "$F")" ] || { echo "Unknown gateway profile $PROF. Run openshell gateway add first."; exit 1; }
+curl -sS -X POST "$ISS/protocol/openid-connect/token" \
   -d grant_type=password -d client_id=openshell-cli -d username="$USER" -d password="$PASS" \
   | python3 -c '
 import json,sys,time
