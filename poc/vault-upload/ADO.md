@@ -1,5 +1,7 @@
 # Azure DevOps → Vault → OpenShell
 
+[不使用流水线，完全手工操作 / Manual steps without a pipeline](MANUAL.md)
+
 [中文](#中文) · [English](#english) · [Pipeline YAML](azure-pipelines.yml) · [Launcher](launch.py)
 
 ## 中文

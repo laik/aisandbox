@@ -1,6 +1,8 @@
 # Start an application with a Vault file (no CSI)
 
-[Azure DevOps 手动部署指南 / Azure DevOps walkthrough](ADO.md) · [Pipeline YAML](azure-pipelines.yml)
+**[完全手工操作 / Manual terminal walkthrough](MANUAL.md)** — kubectl + curl + jq + base64 + OpenShell. No pipeline or launcher required.
+
+[Azure DevOps 部署指南 / Azure DevOps walkthrough](ADO.md) · [Pipeline YAML](azure-pipelines.yml)
 
 ## ADO 快速开始 / ADO quick start
 
