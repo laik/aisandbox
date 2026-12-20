@@ -1,5 +1,7 @@
 # Start an application with a Vault file (no CSI)
 
+[Azure DevOps 手动部署指南 / Azure DevOps walkthrough](ADO.md) · [Pipeline YAML](azure-pipelines.yml)
+
 A trusted launcher reads one base64 field from Vault KV v2, decodes it on the launcher, uploads the file to a fresh OpenShell sandbox and starts your command. No change to Gateway or OCB is required.
 
 **Timing matters.** OpenShell starts its main process before the upload finishes. Use an image that stays running without the file. This example starts SQLite with `sandbox exec` after `sandbox create --detach --upload` succeeds. If the image entrypoint needs the file immediately, use a [CSI volume](../vault-csi/README.md) or a platform-managed init container and shared volume.

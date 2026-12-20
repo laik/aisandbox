@@ -1,0 +1,46 @@
+trigger: none
+pr: none
+
+pool:
+  name: trusted-linux
+
+steps:
+  - checkout: self
+    persistCredentials: false
+
+  - bash: |
+      set -euo pipefail
+      umask 077
+      unset JWT_FILE
+      export SA_NS="$TENANT_NS"
+      export STAGE_DIR=/dev/shm
+      test -w "$STAGE_DIR"
+      test "$(kubectl config current-context)" = "$EXPECTED_CONTEXT" || {
+        echo "Unexpected Kubernetes context"
+        exit 1
+      }
+      echo "Sandbox $BOX in workspace $WORKSPACE"
+      python3 poc/vault-upload/launch.py python3 -c '
+      import sqlite3
+      db = sqlite3.connect("file:/sandbox/demo.db?mode=ro", uri=True)
+      if db.execute("SELECT id FROM sample").fetchone() != (42,):
+          raise SystemExit("Unexpected database content")
+      print("PASS")
+      '
+    displayName: Upload a Vault file and verify SQLite
+    workingDirectory: $(Build.SourcesDirectory)
+    env:
+      EXPECTED_CONTEXT: staging
+      TENANT_NS: team-a
+      SA: vault-sa
+      AUDIENCE: vault
+      VAULT_ADDR: https://vault.example.com
+      AUTH_MOUNT: kubernetes
+      VAULT_ROLE: team-a-reader
+      KV_PATH: secret/data/demo/db
+      FIELD: file
+      FILENAME: demo.db
+      GATEWAY: staging
+      WORKSPACE: team-a
+      IMAGE: nvcr.io/nvidia/base/ubuntu:24.04
+      BOX: db-$(Build.BuildId)-$(System.JobAttempt)
