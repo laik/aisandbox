@@ -646,6 +646,7 @@ No such file or directory` 上失败。恢复办法就是它自己的取法：
 - 查询手册：[`poc/usage/02-agent-visibility.md`](poc/usage/02-agent-visibility.md)
 - Workspace 手工 demo（对标 NVIDIA `how-it-works/workspaces`）：[`poc/usage/04-workspace-demo.md`](poc/usage/04-workspace-demo.md)
 - OpenCode Web 五步演示（Vault、OCB、创建时上传订单 CSV、Keycloak 访问与分析验收）见 [05-opencode-web.md](poc/usage/05-opencode-web.md)
+- [ADO Pipeline 从 Vault 上传文件到 Sandbox（中英文）](poc/vault-upload/ADO.md) · [流水线 YAML](poc/vault-upload/azure-pipelines.yml) · 使用只读 KV 权限，无需 CSI。
 
 ---
 

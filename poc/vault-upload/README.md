@@ -2,6 +2,17 @@
 
 [Azure DevOps 手动部署指南 / Azure DevOps walkthrough](ADO.md) · [Pipeline YAML](azure-pipelines.yml)
 
+## ADO 快速开始 / ADO quick start
+
+1. 确认 Agent 能为指定 SA 申请短期 JWT，Vault 角色只读目标文档。Confirm TokenRequest access for the named SA and read access to the Vault document.
+2. 按 [手动验证 / Manual check](ADO.md#手动验证--manual-check) 在 Agent 上试跑。The SQLite fixture should return `42`.
+3. 修改 [Pipeline](azure-pipelines.yml) 的 `pool.name` 和 `env`，在 Azure DevOps 手动运行。Set the agent pool and environment, then queue a manual run. Expect `PASS`.
+4. 验证后按日志里的名称删除测试 Sandbox。Delete the test sandbox using the name in the job log.
+
+**启动顺序 / Startup order** — `create --detach --upload` → `sandbox exec`. 镜像主进程启动时文件还未就绪。The image must start without the file.
+
+## How it works
+
 A trusted launcher reads one base64 field from Vault KV v2, decodes it on the launcher, uploads the file to a fresh OpenShell sandbox and starts your command. No change to Gateway or OCB is required.
 
 **Timing matters.** OpenShell starts its main process before the upload finishes. Use an image that stays running without the file. This example starts SQLite with `sandbox exec` after `sandbox create --detach --upload` succeeds. If the image entrypoint needs the file immediately, use a [CSI volume](../vault-csi/README.md) or a platform-managed init container and shared volume.
